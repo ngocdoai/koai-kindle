@@ -108,6 +108,13 @@ Registry.SETTINGS_SUBKEYS = {
         "session_chips", "_dismissed_session_chips",
         "_dismissed_gesture_actions",                        -- top-level (see TOPLEVEL_SUBKEYS): the gesture defaults the reader removed (B581)
         "minimal_popup_actions",
+        "auto_note_actions",        -- the actions whose answers are saved as a note automatically (none unless ticked; B722)
+        "anki_export_actions",      -- the actions whose saved answers go into a book's file for Anki (nil = the defaults; B722)
+        "selection_menu_actions",   -- the actions offered as rows of a selection's menu inside a window (nil = the Minimal Popup's list; B824)
+        "selection_menu_order",     -- the reader's own order for that menu's rows while the list still follows the Minimal Popup's (rows moved, none added or removed; B858)
+        "selection_menu_chat",      -- that menu's row "Chat/Action": false = off (on unless switched off; its own switch, so the list's follow state is untouched)
+        "anki_columns",             -- that file's columns as the reader set them up: { { id, name, on }, ... } in file order (nil = as shipped; B789)
+        "anki_column_names",        -- the setting before the list: the first three names, "a, b, c"; read while no list is stored, removed at the list's first change
         "ollama_num_ctx",           -- ollama context-window cap (model menu row; nil = automatic sizing)
         "xray_default_categories",  -- global default for new X-Rays' category groups (presets v0.21)
         "xray_default_depth",       -- global default for new X-Rays' depth rung (light/standard/deep; nil = standard)
@@ -159,7 +166,11 @@ Registry.SETTINGS_SUBKEYS = {
         "_privacy_ask_migrated",   -- the sharing switches reset to Ask (B395 slice 2, migrations.lua)
         "_privacy_notice_pending", -- the one-time notice of that reset, cleared when shown (data_access.lua)
         "_privacy_decided",        -- a privacy preset was picked or Ask kept: the Setup Wizard's privacy probe (main.lua applyPrivacyPreset, setup_wizard.lua stepPrivacy)
+        "_selection_menu_decided", -- the Setup Wizard's question about the selection menu in KOReader's own windows was answered (setup_wizard.lua stepSelection, B795)
         "_stream_autoscroll_off_migrated",  -- a stored "on" of Auto-scroll Streaming cleared once for the new default, off (B752, migrations.lua)
+        "_minimal_popup_always_migrated",  -- a stored When it fits of the Minimal Popup's view cleared once for the new default, Always (B809, migrations.lua)
+        "_highlight_context_sentence_migrated",  -- a stored None of Surrounding Context cleared once for the new default, Sentence (B876, migrations.lua)
+        "_koa_mark_same_name_migrated",  -- a stored "every button" of the (KOA) mark cleared once for the new default, only names KOReader has too (migrations.lua)
     },
 }
 
@@ -354,6 +365,14 @@ Registry.entries = {
         notes = "Create-ahead prefix versions (rungs, ascending by progress; xray_ecosystem_plan.md §6); promotion source; deleted with the X-Ray.",
     },
     {
+        id = "sidecar_story_guide", label = "Per-book imported story guide",
+        location = "sidecar_file", ref = "koassistant_story_guide.storyguide",
+        category = "artifacts", backup = "opt_in",
+        index_key = "koassistant_artifact_index",  -- best-effort: shares the artifact sidecar dir (like user_aliases)
+        opt_in_reset = true,
+        notes = "A BookOrbit story guide the reader imported for this book, as the file was (B840; koassistant/xray/story_guide_import.lua GUIDE_FILE): the source every view of it is made from. Its record (where the guide's chapters end in this copy, which view is shown) is the key koassistant_story_guide in the book's own settings file; its views are the book's live X-Ray and one ladder rung, both with the producer story_guide. All of it leaves with Remove the story guide.",
+    },
+    {
         id = "sidecar_xray_index", label = "Per-book X-Ray name index",
         location = "sidecar_file", ref = "koassistant_xray_index.lua",
         category = "artifacts", backup = false, rebuildable = true,
@@ -373,7 +392,7 @@ Registry.entries = {
         location = "sidecar_file", ref = "koassistant_book_settings.lua",
         category = "config", backup = true,
         opt_in_reset = true,
-        notes = "Single key `settings` = { koassistant_book_* (BookSettings.SIDECAR_KEYS) + koassistant_notebook_ref + koassistant_doi + koassistant_last_opened }. No dedicated index (per-book, small). Backed up as koassistant_book_settings.json.",
+        notes = "Single key `settings` = { koassistant_book_* (BookSettings.SIDECAR_KEYS) + koassistant_notebook_ref + koassistant_doi + koassistant_last_opened + koassistant_written_notes (HighlightNote.RECORD_KEY: which of the book's highlight notes the plugin wrote, by the annotation's creation time) + koassistant_story_guide (StoryGuideImport.RECORD_KEY: an imported story guide's record, B840) }. No dedicated index (per-book, small). Backed up as koassistant_book_settings.json.",
     },
     {
         id = "sidecar_chats", label = "Per-book chats",

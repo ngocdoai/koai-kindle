@@ -144,7 +144,7 @@ return {
     novita = "YOUR_NOVITA_API_KEY",
 
     -- Hyperbolic (open-model host)
-    -- Get from: https://app.hyperbolic.xyz/
+    -- Get from: https://app.hyperbolic.ai/
     hyperbolic = "YOUR_HYPERBOLIC_API_KEY",
 
     -- NVIDIA (build.nvidia.com / NIM) -- GENEROUS FREE TIER: joining the free
@@ -169,4 +169,13 @@ return {
     -- Vercel AI Gateway (200+ models behind one key)
     -- Get from: https://vercel.com/
     vercel = "YOUR_VERCEL_API_KEY",
+
+    ----------------------------------------------------------------------
+    -- Image generation only (not a chat provider)
+    ----------------------------------------------------------------------
+
+    -- Replicate API token (many makers' image models behind one token).
+    -- Pick it under Settings > Advanced > Image Generation > Provider.
+    -- Get from: https://replicate.com/
+    replicate = "YOUR_REPLICATE_API_KEY",
 }

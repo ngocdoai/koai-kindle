@@ -337,6 +337,7 @@ end
 --   components: { behavior, domain, language } for debugging,
 --   behavior_id: the name of the behavior in use ("own text" for an action's
 --     own, "none"), for the debug view,
+--   response_language: the language the instruction names (nil without one),
 -- }
 function SystemPrompts.buildUnifiedSystem(config)
     config = config or {}
@@ -353,11 +354,15 @@ function SystemPrompts.buildUnifiedSystem(config)
     -- Build language instruction (auto-detects from KOReader when no languages configured)
     -- Skip if action has opted out (e.g., translate action already specifies target language)
     local language_instruction = nil
+    -- The language that instruction names (the line at an action's end names
+    -- the same one, B891: SystemPrompts.answerLanguageLine)
+    local response_language = nil
     if not config.skip_language_instruction then
         local langs = config.interaction_languages or config.user_languages
         language_instruction = SystemPrompts.buildLanguageInstruction(
             langs, config.primary_language
         )
+        response_language = SystemPrompts.parseUserLanguages(langs, config.primary_language)
     end
 
     -- Get combined content (behavior + domain)
@@ -457,6 +462,7 @@ function SystemPrompts.buildUnifiedSystem(config)
         text = content or "",
         enable_caching = config.enable_caching ~= false,
         behavior_id = behavior_id,
+        response_language = response_language,
         components = {
             behavior = (behavior_source ~= "none") and behavior_text or nil,
             domain = config.domain_context,
@@ -695,6 +701,77 @@ function SystemPrompts.buildLanguageInstruction(user_languages, primary_override
     )
 end
 
+-- What in an action's prompt names the language of its answer itself: the
+-- X-Ray's JSON rules, Translate, the dictionary family, and the quiz, whose
+-- instructions (koassistant/quiz/quiz_prompt.lua) name {response_language}
+SystemPrompts.OWN_LANGUAGE_PLACEHOLDERS = {
+    "{response_language}", "{translation_language}", "{dictionary_language}", "{quiz_instructions}",
+}
+local PROMPT_TEXT_FIELDS = { "prompt", "update_prompt", "complete_prompt" }
+
+-- The line that ends the request of a built-in action tapped with nothing
+-- typed (B891): the language the system text's instruction names, said once
+-- more where a small model reads it last. Anthropic's fast model took an
+-- answer's language from the request itself: Quick Explain on an Arabic book
+-- came back in English under "Always respond in Arabic" (0 of 4), a German
+-- reader of an English novel got German 1 time of 4; with this line at the end
+-- it answered in the reader's language every time it was tried (11 of 11),
+-- and four other providers' fast models were not changed by it
+-- (docs/research/2026-12-07/prs_131_136/language_test/). Nothing when:
+-- - the reader typed words (with the action, a question, a reply): the
+--   instruction's own rule decides there (the language they write in, when it
+--   is one of theirs);
+-- - the request carries no instruction (skip_language_instruction: Translate,
+--   the dictionary family);
+-- - the prompt names a language itself (a placeholder above, or
+--   skip_language_line for a prompt that says it in words: the duplicates'
+--   merge keeps the entries' own language);
+-- - the action is the reader's own (its words may ask for a language the line
+--   would contradict).
+-- BookToolRunner.queryWith puts it on the wire as the first request's last
+-- message: never into the chat, never on a reply.
+-- @param action table|nil the action as the request runs it
+-- @param language string|nil the instruction's language (buildUnifiedSystem's
+--   response_language; nil = no instruction)
+-- @param typed string|nil what the reader typed with the action
+-- @return string|nil
+function SystemPrompts.answerLanguageLine(action, language, typed)
+    if type(action) ~= "table" or action.builtin ~= true or action.skip_language_line then
+        return nil
+    end
+    if type(language) ~= "string" or not language:find("%S") then return nil end
+    if type(typed) == "string" and typed:find("%S") then return nil end
+    local texts = {}
+    for _idx, field in ipairs(PROMPT_TEXT_FIELDS) do
+        if type(action[field]) == "string" then texts[#texts + 1] = action[field] end
+    end
+    if type(action.template) == "string" and Templates and Templates.get then
+        local template_text = Templates.get(action.template)
+        if type(template_text) == "string" then texts[#texts + 1] = template_text end
+    end
+    for _idx, text in ipairs(texts) do
+        for _i, placeholder in ipairs(SystemPrompts.OWN_LANGUAGE_PLACEHOLDERS) do
+            if text:find(placeholder, 1, true) then return nil end
+        end
+    end
+    return string.format("Respond in %s.", language)
+end
+
+-- Whether translations go into the primary language: THE rule, read by the
+-- resolver below, the Settings row that names the language and the list that
+-- picks it (they each spelled it, and the row and the list disagreed with the
+-- resolver for a stored language whose switch was never written).
+-- `translation_use_primary` is written by that list alone since its own
+-- Settings switch was removed: true or unset = follow, false = the picked one.
+-- @param config table with translation_use_primary, translation_language
+-- @return boolean
+function SystemPrompts.translationFollowsPrimary(config)
+    config = config or {}
+    local lang = config.translation_language
+    return config.translation_use_primary ~= false
+        or lang == "__PRIMARY__" or lang == nil or lang == ""
+end
+
 -- Get effective translation language
 -- @param config: {
 --   translation_use_primary: boolean,
@@ -710,14 +787,11 @@ function SystemPrompts.getEffectiveTranslationLanguage(config)
     local langs = config.interaction_languages or config.user_languages
     local primary, _ = SystemPrompts.parseUserLanguages(langs, config.primary_language)
 
-    -- Use primary if: toggle is on, OR translation_language is the __PRIMARY__ sentinel
-    local lang = config.translation_language
-    if config.translation_use_primary ~= false or
-       lang == "__PRIMARY__" or lang == nil or lang == "" then
+    if SystemPrompts.translationFollowsPrimary(config) then
         return primary
     end
 
-    return lang
+    return config.translation_language
 end
 
 -- Get effective dictionary language (for Dictionary action responses)

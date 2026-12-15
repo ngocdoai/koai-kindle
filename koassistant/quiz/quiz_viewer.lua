@@ -172,6 +172,8 @@ function QuizViewer:_buildUI()
         dialog = self,
         highlight_text_selection = true,
     }
+    -- (a word of a line that mixes Arabic and English, B821)
+    require("koassistant.ui.html_selection").install(html_widget.htmlbox_widget)
     self._html_widget = html_widget
 
     local text_frame = FrameContainer:new{
@@ -605,6 +607,8 @@ function QuizViewer:_buildCompletionUI()
         dialog = self,
         highlight_text_selection = true,
     }
+    -- (a word of a line that mixes Arabic and English, B821)
+    require("koassistant.ui.html_selection").install(html_widget.htmlbox_widget)
     self._html_widget = html_widget
 
     local text_frame = FrameContainer:new{
@@ -684,8 +688,15 @@ function QuizViewer:handleTextSelection(text, hold_duration)
             -- targets it, not whatever the reader has open
             ui.dictionary._koassistant_lookup_book =
                 (self.opts and self.opts.document_path) or nil
-            ui.dictionary:onLookupWord(text)
-            self:clearTextHighlight()
+            -- the dictionary bypass's answer is shown beside the word where it
+            -- stands in this window (B819); any other lookup clears the mark
+            local function clear() self_ref:clearTextHighlight() end
+            if not ChatGPTViewer.lookupFromWindow(ui.dictionary,
+                    ChatGPTViewer.windowSelection(ChatGPTViewer.selectionBoxes(
+                        self._html_widget and self._html_widget.htmlbox_widget), clear),
+                    function() ui.dictionary:onLookupWord(text) end, nil, text) then
+                clear()
+            end
             return
         end
     end
@@ -704,6 +715,8 @@ function QuizViewer:handleTextSelection(text, hold_duration)
         clear_highlight = function()
             self_ref:clearTextHighlight()
         end,
+        selection_boxes = ChatGPTViewer.selectionBoxes(self._html_widget and self._html_widget.htmlbox_widget),
+        text_widget = self._html_widget and self._html_widget.htmlbox_widget or nil,
     })
 end
 

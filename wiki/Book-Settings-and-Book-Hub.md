@@ -9,7 +9,7 @@ A book must be in scope, so from the reader or the file browser:
 | Entry point | Where |
 |---|---|
 | **Quick Actions** | the **Book Settings** utility (reading mode); reorderable and hideable like any panel item |
-| **File browser** | long-press a book → **Book Settings (KOA)** |
+| **File browser** | long-press a book → **Book Settings** |
 | **The input dialog** | the gear menu → **Book Settings** (book and highlight chats) |
 | **The Book Hub** | the **Book Settings** row, with its "N customized" count |
 
@@ -17,7 +17,10 @@ Several per-book values are also reachable from the input dialog's chips: tap **
 
 ## What you can set per book
 
-Each row shows its current value: most read "Follow global (X)" when the book has not set them, and "Follow group X (value)" when the book follows one of its [groups](Book-Groups-and-Series) for that setting. Most open a small picker in which **Follow global** is a choice, and so is following a group that sets the value; many of these pickers also have a **Global** tab beside **For this book**, and Book Settings opens them on the book's tab (the Global tab changes the global default instead). The screen leads with a few headline rows (Domain, Background, Research mode, Spoiler protection, Group) and continues with six sub-screens, each with a badge counting its customized settings (the quiz overrides count as one): **X-Ray**, **Chat behavior**, **Privacy & Data**, **Identity**, **Quiz settings**, **Languages**.
+Each row shows its current value: most read "Follow global (X)" when the book has not set them, and "Follow group X (value)" when the book follows one of its [groups](Book-Groups-and-Series) for that setting. Most open a small picker in which **Follow global** is a choice, and so is following a group that sets the value; many of these pickers also have a **Global** tab beside **For this book**, and Book Settings opens them on the book's tab (the Global tab changes the global default instead). The screen leads with a few headline rows (Domain, Background, Research mode, Spoiler protection, Group, Image style) and continues with six sub-screens, each with a badge counting its customized settings (the quiz overrides count as one): **X-Ray**, **Chat behavior**, **Privacy & Data**, **Identity**, **Quiz settings**, **Languages**.
+
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/book-settings-main.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/book-settings-main.png" width="300" alt="Book Settings of a book on its own: two values set for it, the rest following global"></a> <a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/book_settings.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/book_settings.png" width="300" alt="Book Settings of a book in a group: spoiler protection following the group"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 ### Headline rows
 
@@ -28,6 +31,7 @@ Each row shows its current value: most read "Follow global (X)" when the book ha
 | **Research mode** | Follow global / On / Off | [Research Mode](Research-Mode); Off suppresses it even when a DOI is detected |
 | **Spoiler protection** | Follow global / On / Off | [Spoiler Protection](Spoiler-Protection); research mode or a book marked Finished stands it down, and the row says so |
 | **Group** | tap: the Group Hub; hold: the memberships popup | the book's group membership ("None" when it is in no group): tap opens its Group Hub (a chooser when it is in several, the memberships popup when it is in none), hold opens the memberships popup, where the book joins a group or starts one |
+| **Image style** | Follow global / a style of the list / Custom… (your own words) | how this book's pictures look, in place of **Settings → Advanced → Image Generation → Style**; the picture popup's **Style** button opens the same list ([Image Generation](Image-Generation#a-books-own-style)) |
 
 ### Chat behavior
 
@@ -88,7 +92,7 @@ The global rows and the quiz itself: [Reading Analysis Actions](Reading-Analysis
 
 ### Languages
 
-Four overrides, each Follow global by default: the **AI response language** for every action on this book, the **Translation language**, the **Dictionary language**, and the **Book text language** told to the AI in book-tool sessions. They are explained on [Languages](Languages).
+Five overrides, each Follow global by default: the **AI response language** for every action on this book, the **Translation language**, **Translate with** (the AI model or Google Translate, for this book), the **Dictionary language**, and the **Book text language** told to the AI in book-tool sessions. They are explained on [Languages](Languages).
 
 ## Resolution and reset
 
@@ -101,9 +105,9 @@ One full-screen page per book with everything KOAssistant knows about it:
 - every artifact with its coverage and age ("65%, today"), X-Ray first (an open book without one gets a create route; the earlier versions of a live X-Ray are under its **All versions** row, and a book whose X-Ray was deleted with its versions kept shows an **Archived X-Ray Versions** row instead, so a closed book can get one back); tap a row to view it. **Quiz** also holds the section quizzes: with the book open it opens its popup (View Quiz, the section quizzes, New Quiz…), with the book closed a choice of the quiz and the section quizzes (a book with section quizzes but no whole-book quiz lists them as **View Section Quizzes**);
 - **Book Chat/Action**, **Chat History** with its count, **Notebook** (tap to view, hold to edit), **Search in book** (open book; hands off to KOReader's full-text search), **Group** (tap opens the Group Hub, hold the memberships popup, "Add to group…" when ungrouped), **Book Settings** ("N customized") and **Open Book** (closed-book views); a book in a group also gets a bottom-left up-arrow to its Group Hub;
 - rows refresh in place as you generate things;
-- the title-bar ☰ menu: **Refresh index**, **Export all artifacts…** (as Markdown files, to a folder you pick), **Browse all books…** (the cross-book artifact browser) and **Delete all artifacts…** (with a confirmation naming what it covers).
+- the title-bar ☰ menu: **Refresh index**, **Export all artifacts…** (as Markdown files, to a folder you pick), **Export saved answers for Anki** (the book's saved translations and definitions as a file Anki imports, see [Export saved answers for Anki](Conversations-Notebooks-and-Export#export-saved-answers-for-anki)), **Browse all books…** (the cross-book artifact browser), **Delete all artifacts…** (with a confirmation naming what it covers) and **Quick Settings** (the [panel](Setup-Gestures-and-Panels#quick-settings), over the page).
 
-Open it from a file-browser long-press ("Book Hub (KOA)", switchable under **Settings → Menus & Buttons → Show Book Hub button**), the KOAssistant menu (open book), the Quick Actions panel, a gesture ("KOAssistant: Book Hub"), the "Book Hub…" row on every View Artifacts surface, a book's row in its Group Hub, or the up-arrow at the top level of the book's X-Ray browser. A chat started from a closed book's hub while another book is open belongs to the closed book: its title, settings, saved position and chat storage are that book's ([Contexts and Chat](Contexts-and-Chat)).
+Open it from a file-browser long-press ("Book Hub", switchable under **Settings → Menus & Buttons → Show Book Hub button**), the KOAssistant menu (open book), the Quick Actions panel, a gesture ("KOAssistant: Book Hub"), the "Book Hub…" row on every View Artifacts surface, a book's row in its Group Hub, or the up-arrow at the top level of the book's X-Ray browser. A chat started from a closed book's hub while another book is open belongs to the closed book: its title, settings, saved position and chat storage are that book's ([Contexts and Chat](Contexts-and-Chat)).
 
 ## Related
 

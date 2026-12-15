@@ -118,6 +118,127 @@ local function itemText(item)
 end
 XrayCard.itemText = itemText
 
+-- A to Z as a to z and nothing else, whatever the system's locale makes of
+-- the other bytes
+local function asciiLower(s)
+    return (s:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end))
+end
+
+-- A sentence that opens with the entry's own name and a space, from after
+-- the name, the cut marked; any other sentence as it is
+local function afterOwnName(line, name)
+    if line == "" or type(name) ~= "string" or name == "" then return line end
+    local n = #name
+    if line:sub(n + 1, n + 1) == " " and asciiLower(line:sub(1, n)) == asciiLower(name) then
+        local rest = line:sub(n + 2):match("^%s*(.-)$")
+        if rest ~= "" then return "… " .. rest end
+    end
+    return line
+end
+
+--- The line under a name in the X-Ray browser's lists: the first sentence of
+--- the entry's text. A sentence that opens with the entry's own name and a
+--- space starts after it, the cut marked ("… has come inland to mind the
+--- orchard."): the name stands right above the line, so read together they
+--- are the sentence as written. Only the name as the entry spells it (the
+--- capitals of A to Z aside: "The Warden inspects..." under "the Warden"),
+--- and only before a space, so nothing is guessed about grammar and the rule
+--- holds in any language. Pure.
+--- @param item table The entry (or a carried entry)
+--- @param name string|nil The name the row shows
+--- @return string ("" when the entry has no text)
+function XrayCard.listLine(item, name)
+    return afterOwnName(XrayCard.firstSentence(itemText(item)), name)
+end
+
+-- A match that ends within this many bytes of its sentence's start shows in
+-- a row that starts at the sentence's start (a row of a 6 inch screen holds
+-- about sixty letters of the line)
+local MATCH_IN_VIEW = 48
+-- How much of the sentence stands before a match the line starts close to
+local MATCH_LEAD = 30
+-- A stretch without spaces longer than this is cut letter by letter (a
+-- sentence in a script that writes no spaces)
+local LONG_WORD = 60
+
+-- Where the words of `s` start and end (byte positions)
+local function wordSpans(s)
+    local starts, ends = {}, {}
+    local pos = 1
+    while true do
+        local a, b = s:find("%S+", pos)
+        if not a then break end
+        if b - a + 1 > LONG_WORD then
+            local i = a
+            while i <= b do
+                local c = s:byte(i)
+                local len = c >= 0xF0 and 4 or c >= 0xE0 and 3 or c >= 0xC0 and 2 or 1
+                starts[#starts + 1], ends[#ends + 1] = i, math.min(i + len - 1, b)
+                i = i + len
+            end
+        else
+            starts[#starts + 1], ends[#ends + 1] = a, b
+        end
+        pos = b + 1
+    end
+    return starts, ends
+end
+
+-- The first index in lo..hi for which ok(i) holds, ok being false then true
+local function firstTrue(lo, hi, ok)
+    while lo < hi do
+        local mid = math.floor((lo + hi) / 2)
+        if ok(mid) then hi = mid else lo = mid + 1 end
+    end
+    return lo
+end
+
+--- The line under a name in a list of search results, for an entry found by
+--- its text: the sentence that holds the match, so the row shows why it is
+--- listed. A match far into a long sentence starts the line a few words
+--- before it, the cut marked ("… kept the ledgers of the orchard until …").
+--- The first sentence with the match near its start is the line every list
+--- shows (listLine). Pure.
+--- @param item table The entry (or a carried entry)
+--- @param name string|nil The name the row shows
+--- @param holds function|nil The search's own rule for a text
+---   (XrayParser.searchMatcher(query)); without it, listLine
+--- @return string ("" when the entry has no text)
+function XrayCard.matchLine(item, name, holds)
+    local text = itemText(item)
+    if type(holds) ~= "function" or text == "" then return XrayCard.listLine(item, name) end
+    local s = ((text:match("^%s*(.-)%s*$") or ""):gsub("\194\160", " "))
+    local pos, first = 1, true
+    while pos <= #s do
+        local rest = s:sub(pos)
+        local cut = XrayCard.sentenceEnd(rest)
+        local sentence = cut and rest:sub(1, cut) or rest
+        if holds(sentence) then
+            local starts, ends = wordSpans(sentence)
+            local n = #starts
+            -- The word the match ends in, then the word it starts in
+            local k = n > 0 and firstTrue(1, n, function(i) return holds(sentence:sub(1, ends[i])) end) or 0
+            if k > 0 and ends[k] > MATCH_IN_VIEW then
+                local j = k + 1 - firstTrue(1, k, function(i)
+                    return holds(sentence:sub(starts[k + 1 - i], ends[k]))
+                end)
+                local from = j
+                while from > 1 and starts[j] - starts[from - 1] <= MATCH_LEAD do from = from - 1 end
+                if from > 1 then
+                    return "… " .. XrayCard.firstSentence(sentence:sub(starts[from]))
+                end
+            end
+            if first then return afterOwnName(XrayCard.firstSentence(sentence), name) end
+            return XrayCard.firstSentence(sentence)
+        end
+        if not cut then break end
+        pos = pos + cut
+        pos = s:find("%S", pos) or (#s + 1)
+        first = false
+    end
+    return XrayCard.listLine(item, name)
+end
+
 --- The card's body at "Full entry": the entry as its own page words it
 --- (XrayParser.formatItemDetail: other names, the description, details,
 --- evidence, significance, what other books add), without the name line the
@@ -142,6 +263,16 @@ local function fullBody(hit)
     return plain
 end
 XrayCard._fullBody = fullBody
+
+-- What a tap on the card leads to, said under its text. A card that shows
+-- the first sentence leads to the full entry; one that is set to show the
+-- whole entry already has (B868; the maintainer, 2026-12-08: "tap to reveal
+-- full shouldn't be there when it is literally the full one"): its tap opens
+-- the entry's page, where its buttons are.
+local function tapHint(opts)
+    if opts and opts.card_length == "full" then return _("Tap for the entry's page") end
+    return _("Tap for the full entry")
+end
 
 --- What a card shows of an entry at or behind the reader: its first sentence,
 --- or the whole entry when the card is set to it.
@@ -269,13 +400,13 @@ local function cardContent(hit, opts)
         -- S3 parity: the same "Name · Category (role)" head as every other
         -- card (stubs store the role since S3); the line says "Carried from"
         return { name = hit.name or "", kind = kindLabel(hit), line = carriedLine(hit),
-            body = bodyFor(hit, opts), hint = _("Tap for the full entry") }
+            body = bodyFor(hit, opts), hint = tapHint(opts) }
     end
     if hit.source == "predecessor" then
         -- Earlier book's entry (S2): identity + provenance; the tap-through
         -- opens the read-only predecessor view (buttons live there)
         return { name = hit.name or "", kind = kindLabel(hit), line = carriedLine(hit),
-            body = bodyFor(hit, opts), hint = _("Tap for the full entry") }
+            body = bodyFor(hit, opts), hint = tapHint(opts) }
     end
     local text = bodyFor(hit, opts)
     local line, also = sectionLine(hit), alsoLine(hit)
@@ -285,7 +416,7 @@ local function cardContent(hit, opts)
         line = line or also
     end
     return { name = hit.name or "", kind = kindLabel(hit), line = line, body = text,
-        hint = _("Tap for the full entry") }
+        hint = tapHint(opts) }
 end
 XrayCard._cardContent = cardContent  -- test seam
 
@@ -365,6 +496,15 @@ function XrayCard.resolve(file, query, opts)
         return hit
     end
 
+    -- what an X-Ray was built from (its stamps): what a request that takes an
+    -- entry's text along is judged by
+    local function builtFrom(entry)
+        local ok, kinds = pcall(function()
+            return require("koassistant.request.privacy_gates").stampedList(entry)
+        end)
+        return ok and type(kinds) == "table" and kinds or { "book_text" }
+    end
+
     local live = ActionCache.getXrayCache(file)
     local live_p = 0
     local live_data
@@ -376,7 +516,11 @@ function XrayCard.resolve(file, query, opts)
                 XrayParser.mergeUserAliases(data, user_aliases)
                 live_data = data
                 local results = XrayParser.searchAll(data, query, { exact = true })
-                if results and #results > 0 then return withAlsoIn(makeHit(results[1], "live")) end
+                if results and #results > 0 then
+                    local hit = makeHit(results[1], "live")
+                    hit.built_from = builtFrom(live)
+                    return withAlsoIn(hit)
+                end
             end
         end
     end
@@ -386,6 +530,7 @@ function XrayCard.resolve(file, query, opts)
             if r then
                 local hit = makeHit(r, "section")
                 hit.section_label = sec.label
+                hit.built_from = builtFrom(sec.data)
                 return withAlsoIn(hit)
             end
         end
@@ -487,17 +632,51 @@ function XrayCard.resolve(file, query, opts)
     return nil
 end
 
---- Floating-popup style: the plugin's MinimalPopup, anchored at the tapped
---- word when opts.sboxes carries geometry (EPUB; centered fallback). Tap
---- inside = full entry (the popup's native expand idiom); outside = dismiss.
-local function showPopupCard(hit, opts)
-    local MinimalPopup = require("koassistant.ui.minimal_popup")
-    local ok_v, Viewer = pcall(require, "koassistant.ui.chatgptviewer")
-    local can_md = ok_v and Viewer and Viewer.stripMarkdown
-    -- Ahead hits: the NAME line leads with the triangle too (device round
-    -- 2026-08-17 — the warning line alone sat below where the eye lands)
-    local c = cardContent(hit, opts)
-    local head = can_md and ("**" .. c.name .. "**") or c.name
+--- What a card is, for a chat or a run about words selected in it
+--- (koassistant/ui/window_chat.lua): an X-Ray entry, whatever window shows it.
+--- The card of an entry of this book's own X-Ray (the live one, a section's)
+--- hands over the WHOLE entry as the text the selection stands in, with what
+--- that X-Ray was built from: the card may show the first sentence alone, and
+--- its last line is the plugin's own hint. A carried entry, an earlier book's
+--- and an upcoming one hand over no text: another book's data is judged by
+--- that book's own values, and an upcoming entry's full text stays behind its
+--- confirm. The name is the one the card shows (an upcoming entry's own name
+--- may be the reveal).
+--- @return table the window's description
+local function windowFor(hit, c)
+    local window = { kind = "xray", entry = {
+        name = c.name, category = hit.category_label,
+        elsewhere = (hit.source == "carried" or hit.source == "predecessor") or nil,
+    } }
+    if hit.source == "live" or hit.source == "section" then
+        local ok, text = pcall(require("koassistant.xray.xray_parser").formatItemDetail, hit.item, hit.category_key)
+        if ok and type(text) == "string" and text:find("%S") then
+            window.text = (text:gsub("%s+$", ""))
+            window.kinds = hit.built_from or { "book_text" }
+        end
+    end
+    return window
+end
+XrayCard._windowFor = windowFor  -- test seam
+
+-- An entry's words in a page of HTML: data, shown as written
+local function esc(s)
+    return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
+-- The popup's small grey lines (where an entry comes from, an upcoming
+-- entry's warning, a staged card's hint), as the footnote panel's are. On a
+-- span inside a plain paragraph: the chat window's direction pass gives a
+-- paragraph its direction only where it carries no attribute of its own.
+local MUTED = '<span style="font-size:80%; color:#555555">'
+
+--- The popup card as text: what the Plain Text view shows, the name in bold.
+--- Ahead hits: the NAME line leads with the triangle too (device round
+--- 2026-08-17: the warning line alone sat below where the eye lands). The
+--- staged name-only card says what the tap does (the popup's own way to more
+--- is the tap itself).
+local function popupText(c)
+    local head = "**" .. c.name .. "**"
     if c.warn then head = "\u{26A0} " .. head end
     if c.kind ~= "" then head = head .. " · " .. c.kind end
     local parts = { head }
@@ -505,25 +684,76 @@ local function showPopupCard(hit, opts)
     -- warning; the carried "From <title>" provenance rides the same slot)
     if c.line then parts[#parts + 1] = c.line end
     if c.body ~= "" then parts[#parts + 1] = c.body end
-    -- The staged name-only card says what the tap does (the popup's own
-    -- expand affordance is the tap itself)
     if c.next_stage then parts[#parts + 1] = c.hint end
-    local text = table.concat(parts, "\n\n")
-    local rtl = nil
-    if can_md then
-        if Viewer.hasDominantRTL and Viewer.hasDominantRTL(text) then rtl = true end
-        text = Viewer.stripMarkdown(text, rtl)
+    return table.concat(parts, "\n\n")
+end
+XrayCard._popupText = popupText  -- test seam
+
+--- The same lines as paragraphs, for the Markdown view of the window behind
+--- the popup (ChatGPTViewer:answerWidget's `html`). An entry's words are data:
+--- read as Markdown, an underscore inside a term set half a line in italics
+--- and a line that opens with a number became a list. Every line of the text
+--- is a paragraph of its own (HTML reads a line break as a space).
+local function popupPage(c)
+    local out = { "<p>" .. (c.warn and "\u{26A0} " or "") .. "<strong>" .. esc(c.name) .. "</strong>"
+        .. (c.kind ~= "" and (" · " .. esc(c.kind)) or "") .. "</p>" }
+    if c.line then out[#out + 1] = "<p>" .. MUTED .. esc(c.line) .. "</span></p>" end
+    for line in (c.body .. "\n"):gmatch("(.-)\n") do
+        if line:find("%S") then out[#out + 1] = "<p>" .. esc(line) .. "</p>" end
     end
-    local popup = MinimalPopup:new{
+    if c.next_stage then out[#out + 1] = "<p>" .. MUTED .. esc(c.hint) .. "</span></p>" end
+    return table.concat(out)
+end
+XrayCard._popupPage = popupPage  -- test seam
+
+--- Floating-popup style: the plugin's MinimalPopup, anchored at the tapped
+--- word when opts.sboxes carries geometry (EPUB; centered fallback). Tap
+--- inside = full entry (the popup's native expand idiom); outside = dismiss.
+--- The card is shown the way the popup shows an answer or a kept note: a chat
+--- window built for it and never shown draws the text as the reader's windows
+--- do (the Markdown view or Plain Text, their font and size, each block's
+--- direction, each script's face), and a word or a passage held in it is that
+--- window's (a word is looked up, a passage gets the selection menu), told
+--- what the card is as the footnote panel's card tells it (windowFor).
+local function showPopupCard(hit, opts)
+    local MinimalPopup = require("koassistant.ui.minimal_popup")
+    local c = cardContent(hit, opts)
+    local text = popupText(c)
+    -- The card's bold name is the card's own Markdown, whatever the reader's
+    -- Plain Text view does with an answer's
+    local features = {}
+    for k, v in pairs(opts.features or {}) do features[k] = v end
+    features.strip_markdown_in_text_mode = nil
+    local fields = { describe_window = function() return windowFor(hit, c) end }
+    -- (the Plain Text view: a card of right-to-left text is laid out so)
+    if require("koassistant.ui.chatgptviewer").hasDominantRTL(text) then
+        fields.para_direction_rtl, fields.auto_para_direction = true, false
+    end
+    local viewer, release = MinimalPopup.windowBehind({
         text = text,
+        features = features,
+        -- the card's own book: a word looked up in a chat about another book
+        -- than the open one gets that book's card
+        document_path = opts.document_path or (opts.ui and opts.ui.document and opts.ui.document.file),
+        plugin = opts.plugin,
+        ui = opts.ui,
+        fields = fields,
+    })
+    local shown = MinimalPopup.showForResponse({
+        text = text,
+        html = popupPage(c),
+        viewer = viewer,
         selection_data = opts.sboxes and { sboxes = opts.sboxes } or nil,
         ui = opts.ui,
-        para_direction_rtl = rtl,
         on_expand = function()
+            release()
             tapAction(hit, opts, c)
         end,
-    }
-    UIManager:show(popup)
+        on_close = release,
+        -- (closed by other code)
+        on_gone = release,
+    })
+    if not shown then release() end
 end
 
 --- KOReader's FootnoteWidget builds its page without a resource folder, and
@@ -558,9 +788,6 @@ XrayCard._withFontFolder = withFontFolder  -- test seam
 --- from. Pure but for the font files it looks up.
 --- @return string html, string css, string|nil font_dir
 local function footnotePage(c, features)
-    local function esc(s)
-        return s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
-    end
     -- Ahead hits: the NAME line leads with the triangle too (device round
     -- 2026-08-17); the warning line below stays
     local html = "<div>" .. (c.warn and "\u{26A0} " or "") .. "<b>" .. esc(c.name) .. "</b>"
@@ -615,6 +842,9 @@ local function showFootnoteCard(hit, opts)
         css = css,
         dialog = ui and ui.dialog,
         follow_callback = nil, -- set below (needs the popup upvalue)
+        -- what this panel shows, for the selection menu's chat and runs
+        -- (main.lua's wrapper of the footnote popup hands it on, B824)
+        _koassistant_window = windowFor(hit, c),
     }
     -- The doc_* fields tune the panel to the book (ReaderLink does the same).
     -- Rolling (crengine) docs only: a PDF's configurable.font_size is a
@@ -665,7 +895,9 @@ local function showFootnoteCard(hit, opts)
 end
 
 --- Show the card. opts = { style ("footnote"|"popup"), ui, sboxes, features
---- (the Arabic font of the footnote panel is read from it),
+--- (the reader's settings: the Arabic font of the footnote panel, the view of
+--- the popup's text), plugin and document_path (the popup style: the plugin
+--- and the card's own book, for a word or a passage held in the card),
 --- on_full(hit), card_length ("sentence"|"full"), ahead_card ("entry"|"name"),
 --- stage (internal: the staged card's current stage) } — on_full opens the
 --- full entry (router-owned).

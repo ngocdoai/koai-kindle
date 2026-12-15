@@ -103,7 +103,10 @@ end
 --- Pure: the question's text. spec.action_name, spec.provider_name,
 --- spec.amounts = { kind = line } (a line per kind, else the plain label),
 --- spec.asked = the plan's list, spec.note = an extra sentence (the spoiler
---- reach, the books left out), spec.optional_only.
+--- reach, the books left out), spec.optional_only, spec.book_title = the book
+--- the answers are for when it is not the one on screen (a chat of another
+--- book continued beside the open one, or from the file browser: "this book"
+--- in the answers is the chat's).
 function DataAccess.questionText(spec)
     local lines = {}
     lines[#lines + 1] = T(_("%1 will send to %2:"), spec.action_name or _("This action"),
@@ -129,7 +132,24 @@ function DataAccess.questionText(spec)
         lines[#lines + 1] = ""
         lines[#lines + 1] = spec.note
     end
+    if spec.book_title and spec.book_title ~= "" then
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = T(_("This book: %1"), spec.book_title)
+    end
     return table.concat(lines, "\n")
+end
+
+--- The title the question names its book by, when that book is not the one
+--- on screen: nil for the open book (the reader is looking at it) and for a
+--- question about no single book.
+function DataAccess.otherBookTitle(path, ui)
+    if type(path) ~= "string" or path == "" then return nil end
+    local open_file = ui and ui.document and ui.document.file
+    if open_file == path then return nil end
+    local ok, title = pcall(function()
+        return require("koassistant.books.book_groups").displayTitle(path, ui)
+    end)
+    return ok and type(title) == "string" and title ~= "" and title or nil
 end
 
 --- Show the question. on_answer(choice): "once" | "once_without" | "book" |
@@ -846,6 +866,7 @@ function DataAccess.withAccess(plugin, action, opts, run_fn)
             action_name = opts.action_name or action.text,
             provider_name = opts.provider_name or providerName(plugin, opts.provider),
             asked = display, plan = eff, amounts = opts.amounts, note = spec_note,
+            book_title = opts.books == nil and DataAccess.otherBookTitle(opts.path, opts.ui) or nil,
             set = opts.books ~= nil, standing_only = opts.standing_only, decline_once = opts.decline_once,
             -- no book to hold a value (a picture made outside a book): the
             -- per-book answers could store nothing
@@ -895,6 +916,11 @@ function DataAccess.carriedKinds(md)
     for kind, used in pairs(md._inherited_stamps or {}) do
         if used then set[kind] = true end
     end
+    -- the text of the window the words were selected in (B824): the kinds it
+    -- was made from, where it went along
+    for _idx, kind in ipairs(type(md._window_kinds) == "table" and md._window_kinds or {}) do
+        set[kind] = true
+    end
     local out = {}
     for _idx, kind in ipairs(Gates.KINDS) do
         if set[kind] then out[#out + 1] = kind end
@@ -939,6 +965,108 @@ function DataAccess.resumeNeeds(chat, features, provider, path, ui)
         end
     end
     return out
+end
+
+--- What a chat was given, in the question's words (a chat reopened from the
+--- history, an open chat whose reply goes to another provider).
+function DataAccess.chatAmounts()
+    return {
+        book_text = _("the book text this chat was given"),
+        highlights = _("the highlights this chat was given"),
+        annotations = _("the notes this chat was given"),
+        notebook = _("the notebook this chat was given"),
+        book_list = _("the library scan this chat was given"),
+        habits = _("the reading habits this chat was given"),
+        nearby_text = _("the text around the selection this chat was given"),
+    }
+end
+
+--- Before an OPEN chat's reply goes to another provider than the one that
+--- answered it so far (B806: a model picked in the chat window, the Quick
+--- preset's model, a chat that follows the reader's model): the rule of a
+--- chat reopened from the history (resumeNeeds). A kind the chat carried that
+--- is Never for the new provider refuses, with the choice to go on without
+--- the stored context; the kinds on Ask are asked once. The same provider,
+--- and a chat that carried nothing, pass.
+---
+--- A chat REOPENED from the history is asked here too, at its first reply
+--- (spec.resumed), never when it is opened: opening a saved chat sends
+--- nothing, and a question there made the reader agree to a send just to read
+--- their own chat (the maintainer, 2026-12-03). For that first reply the
+--- resume's whole rule holds: a kind that is Never now refuses whatever the
+--- provider, and a chat with no provider on record is asked.
+--- spec: history (its data_kinds and provider), features (the chat's own),
+---   provider (where the reply goes), path, ui, on_cancel, resumed.
+--- @return boolean true when a question or a refusal is up (go runs after an
+---   Allow or a Continue, spec.on_cancel after anything else), false when
+---   nothing needs asking (the caller sends)
+function DataAccess.beforeReply(plugin, spec, go)
+    local history = spec.history
+    local kinds = history and history.data_kinds
+    local answered = history and history.provider
+    if type(kinds) ~= "table" or #kinds == 0 or not spec.provider then return false end
+    local same_provider = answered ~= nil and answered == spec.provider
+    if not spec.resumed and (not answered or same_provider) then return false end
+    -- a chat that goes on without its stored context sends none of it
+    if spec.features and spec.features._drop_stored_context then return false end
+    -- An Allow once given earlier in this chat was given for the provider the
+    -- chat went to then (the question named it): what is judged here is what
+    -- stands, the book's values and the new provider's column
+    local standing = {}
+    for k, v in pairs(spec.features or {}) do standing[k] = v end
+    standing._data_once = nil
+    local needs = DataAccess.resumeNeeds({ data_kinds = kinds, provider = answered },
+        standing, spec.provider, spec.path, spec.ui)
+    if needs.refused then
+        logger.dbg("KOAssistant data access: reply to another provider refused,", needs.refused.kind)
+        local ButtonDialog = require("ui/widget/buttondialog")
+        local dlg
+        -- (a reopened chat that still goes to the provider that answered it:
+        -- the kind was set to Never since, and no other provider is involved)
+        local title = (spec.resumed and (same_provider or not answered))
+            and _("This chat was given %1, which is set to Never for %2 now. Its stored context will not be sent again.")
+            or _("This chat was given %1, which is set to Never for %2. This reply goes to another provider than the chat's earlier answers, and the stored context will not be sent there.")
+        dlg = ButtonDialog:new{
+            title = T(title,
+                DataAccess.kindLabel(needs.refused.kind), DataAccess.layerLabel(needs.refused.layer)),
+            buttons = {
+                {{ text = _("Continue without the stored context"), callback = function()
+                    UIManager:close(dlg)
+                    if spec.features then
+                        spec.features._drop_stored_context = #((history.getMessages and history:getMessages()) or {})
+                        -- and the earlier provider's allowance allows nothing here
+                        spec.features._data_once = nil
+                    end
+                    go()
+                end }},
+                {{ text = _("Cancel"), callback = function()
+                    UIManager:close(dlg)
+                    if spec.on_cancel then spec.on_cancel() end
+                end }},
+            },
+            tap_close_callback = spec.on_cancel,
+        }
+        UIManager:show(dlg)
+        return true
+    elseif #needs.asked > 0 then
+        -- The earlier allowance comes off for the question (it would answer
+        -- it) and is replaced by this one's; a Cancel puts it back
+        local features = spec.features
+        local prior = features and features._data_once
+        if features then features._data_once = nil end
+        DataAccess.withAccess(plugin, nil, {
+            features = features, provider = spec.provider,
+            path = spec.path, ui = spec.ui, kinds = needs.asked,
+            action_name = _("Continue this chat"),
+            amounts = DataAccess.chatAmounts(),
+            on_cancel = function()
+                if features then features._data_once = prior end
+                if spec.on_cancel then spec.on_cancel() end
+            end,
+        }, function() go() end)
+        return true
+    end
+    return false
 end
 
 --- The messages a resumed chat sends when the reader chose to go on without
@@ -1032,7 +1160,10 @@ function DataAccess.askForDispatch(plugin, action, features, ui, config, run_fn)
     local cf = features or {}
     -- The book this request is about (the dispatch's own per-book rule): a
     -- book-level request names its target, a highlight belongs to the open
-    -- book, a library request may carry picked books, a general one none
+    -- book unless the request names its own book or none (an X-Ray entry's
+    -- book, the book of the window its words were selected in, no book for a
+    -- general chat's window: B829, BookSettings.highlightRunBook), a library
+    -- request may carry picked books, a general one none
     local path, books
     if cf.is_library_context then
         if type(cf.books_info) == "table" and #cf.books_info > 0 then
@@ -1047,7 +1178,14 @@ function DataAccess.askForDispatch(plugin, action, features, ui, config, run_fn)
     elseif cf.is_book_context then
         path = (cf.book_metadata and cf.book_metadata.file) or (ui and ui.document and ui.document.file)
     else
-        path = (ui and ui.document and ui.document.file) or (cf.book_metadata and cf.book_metadata.file)
+        -- (the question, its Allow once and its "for this book" answers are
+        -- that book's: asked about the open book, an allowance for words
+        -- selected in ANOTHER book's window never reached the run, which
+        -- asked again; found in the real app with B846)
+        path = require("koassistant.books.book_settings").highlightRunBook(cf, ui)
+        if not path and cf._xray_entry_book ~= false then
+            path = cf.book_metadata and cf.book_metadata.file
+        end
     end
     local provider = require("koassistant.ui.dialogs").effectiveDispatchProvider(
         cf, action, action.provider or (config and config.provider))
@@ -1119,7 +1257,7 @@ function DataAccess.askForDispatch(plugin, action, features, ui, config, run_fn)
     local nearby = prompt_text:find("{page_text", 1, true) ~= nil
     -- The context around a selection, only when this run will carry it: the
     -- dispatch's own resolution (the action's flag over the session, book or
-    -- global mode, None by default); an X-Ray chat's pseudo-selection never
+    -- global mode, the sentence as shipped); an X-Ray chat's pseudo-selection never
     if not nearby and cf._selection_context_window ~= nil and not cf._xray_context_prefix then
         local ok_ds, sc_ds = pcall(function() return require("koassistant.storage.doc_settings").resolve(path, ui) end)
         local ambient = cf._highlight_context_active
@@ -1229,7 +1367,29 @@ function DataAccess.askForDispatch(plugin, action, features, ui, config, run_fn)
         action_name = action.text or action.id, source = sm, stamps = stamps, nearby = nearby,
         amounts = amounts, hint = action.blocked_hint, exists = exists,
         folders = not (picked or library_run) and { defaults = folders } or nil }
+    -- An action run from a chat about an X-Ray entry sends the entry (B839):
+    -- what its X-Ray was built from joins what the action itself wants, for
+    -- the entry's own book
+    local entry_kinds, entry_amounts = DataAccess.xrayChatKinds(cf, action, provider)
+    local function withEntry(list)
+        if not entry_kinds then return list end
+        local at = {}
+        for i, n in ipairs(list) do at[n.kind] = i end
+        local entry_path = type(cf._xray_entry_book) == "string" and cf._xray_entry_book or path
+        for _idx, n in ipairs(DataAccess.needsFor(nil, { features = cf, provider = provider,
+                path = entry_path, ui = ui, kinds = entry_kinds })) do
+            if at[n.kind] then
+                if n.required then list[at[n.kind]].required = true end
+            else
+                list[#list + 1] = n
+                -- (the action sends none of this kind itself: the line names the entry)
+                amounts[n.kind] = entry_amounts[n.kind] or amounts[n.kind]
+            end
+        end
+        return list
+    end
     local needs, never_books = DataAccess.needsFor(action, opts)
+    needs = withEntry(needs)
     local window = opts.folders and DataAccess.folderWindowNeed(needs, opts.folders.defaults)
     if not window and #folders == 0 then
         -- no window and no folder (a run that only can use the list, on
@@ -1237,6 +1397,7 @@ function DataAccess.askForDispatch(plugin, action, features, ui, config, run_fn)
         -- nor the reading habits read from its books
         exists.book_list, exists.habits = false, false
         needs, never_books = DataAccess.needsFor(action, opts)
+        needs = withEntry(needs)
         -- the library dialog greys an action that needs the list until a
         -- folder is ticked there; one that gets through is refused
         for _idx, n in ipairs(library_run and needs or {}) do
@@ -1255,6 +1416,49 @@ function DataAccess.askForDispatch(plugin, action, features, ui, config, run_fn)
     opts.on_cancel, opts.on_refused = drop, drop
     DataAccess.withAccess(plugin, action, opts, run_fn)
     return true
+end
+
+--- What a chat about an X-Ray entry sends beyond the reader's words (B839):
+--- the entry's own text, which is what the X-Ray was built from (required:
+--- the entry IS the chat's subject), and the reader's highlights that mention
+--- it, where its page added them (optional: the send goes on without the
+--- block). Asked where the entry is sent, the input window's Send and the
+--- dispatch of an action run from it, never to open the chat. A chat about
+--- text selected in a window sends the window's text where its context chip
+--- says so: what that text was made from is asked for at the same two places,
+--- optional as the text around a selection on a page is (the Send goes on
+--- without it; nothing is asked to open the chat or at a pick in the chip).
+--- Nothing for any other configuration.
+--- @param features table the chat's own (reads _xray_context_prefix, _window_chat, _xray_chat_kinds, _xray_chat_highlights)
+--- @param action table|nil the action about to run (nil = a typed message)
+--- @param provider string|nil where the request goes (a window's own rule: a
+---   chat's text is nothing new to the provider that answered it)
+--- @return table|nil kinds ({ kind, required } entries), table|nil amounts
+function DataAccess.xrayChatKinds(features, action, provider)
+    local f = features
+    if type(f) ~= "table" then return nil end
+    if f._window_chat then
+        return require("koassistant.ui.window_chat").neededKinds(f, action, provider)
+    end
+    if not f._xray_context_prefix then return nil end
+    local kinds, seen = {}, {}
+    for _idx, kind in ipairs(type(f._xray_chat_kinds) == "table" and f._xray_chat_kinds or {}) do
+        if type(kind) == "string" and not seen[kind] then
+            kinds[#kinds + 1] = { kind = kind, required = true }
+            seen[kind] = true
+        end
+    end
+    local hl = f._xray_chat_highlights
+    if type(hl) == "table" and type(hl.block) == "string" and hl.block ~= "" and not seen.highlights then
+        kinds[#kinds + 1] = { kind = "highlights", required = false }
+    end
+    if #kinds == 0 then return nil end
+    return kinds, {
+        book_text = _("this X-Ray entry, built from the book's text"),
+        highlights = _("your highlights that mention this entry"),
+        annotations = _("this X-Ray entry, built with your notes"),
+        notebook = _("this X-Ray entry, built with your notebook"),
+    }
 end
 
 --- A one-time notice after the upgrade that made Ask the default (ruling 2

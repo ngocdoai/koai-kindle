@@ -842,10 +842,11 @@ local function processActionList(service, saved, flag_field, dismissed_key)
 end
 
 -- Add an id to a menu list: a menu_button (the model button) goes first, among
--- KOAssistant's buttons; an action goes last
+-- KOAssistant's buttons; an action goes last, and so does the lookup window's
+-- chat button
 local function insertMember(service, list, action_id)
     local action = service:getAction("highlight", action_id)
-    if action and action.menu_button then
+    if action and action.menu_button and not action.popup_only then
         table.insert(list, 1, action_id)
     else
         table.insert(list, action_id)
@@ -973,11 +974,14 @@ function ActionService:getAllHighlightActionsWithMenuState()
 
     local result = {}
     for _, action in ipairs(all_actions) do
-        table.insert(result, {
-            action = action,
-            in_menu = menu_positions[action.id] ~= nil,
-            menu_position = menu_positions[action.id],
-        })
+        -- (a button of the dictionary popup alone is no member of this menu)
+        if not action.popup_only then
+            table.insert(result, {
+                action = action,
+                in_menu = menu_positions[action.id] ~= nil,
+                menu_position = menu_positions[action.id],
+            })
+        end
     end
 
     -- Sort: menu items first (by position), then non-menu items (alphabetically)
@@ -995,6 +999,214 @@ function ActionService:toggleHighlightMenuAction(action_id)
     else
         self:addToHighlightMenu(action_id)
         return true
+    end
+end
+
+-- ============================================================
+-- Selection Menu Actions (B824): the action rows of the menu that text
+-- selected inside a window gets. One list, read here and by the menu itself
+-- (ChatGPTViewer.selectionActionRows); `features.selection_menu_actions`,
+-- nil = the menu follows the Minimal Popup's list (Translate first).
+-- ============================================================
+
+-- Whether an action can be a row of that menu: a highlight action that is a
+-- request and runs on the selected text alone (nothing to type, no button
+-- that is no action)
+function ActionService.fitsSelectionMenu(action)
+    return type(action) == "table" and action.id ~= nil
+        and (action.original_context or action.context) == "highlight"
+        and not action.local_handler and not action.requires_input
+        and not action.menu_button
+end
+
+-- The menu's action ids in their order, and whether the list follows the
+-- Minimal Popup's. A followed list is Translate, then the popup's other
+-- actions by name, unless the reader moved rows: the order is then theirs
+-- (`features.selection_menu_order`) and the list still follows (B858: what
+-- is in the menu and where it stands are two things).
+function ActionService:getSelectionMenuActions()
+    local f = self.settings:readSetting("features") or {}
+    local list, following = Constants.resolveSelectionMenuList(f.selection_menu_actions, f.minimal_popup_actions)
+    if following and #list > 2 then
+        local names, rest = {}, {}
+        for i = 2, #list do
+            local action = self:getAction("highlight", list[i])
+            names[list[i]] = ((action and action.text) or list[i]):lower()
+            rest[#rest + 1] = list[i]
+        end
+        table.sort(rest, function(a, b)
+            if names[a] == names[b] then return a < b end
+            return names[a] < names[b]
+        end)
+        for i, id in ipairs(rest) do list[i + 1] = id end
+    end
+    if following and type(f.selection_menu_order) == "table" then
+        -- ("Chat/Action" stands where the reader's order puts it)
+        for _idx, id in ipairs(f.selection_menu_order) do
+            if id == Constants.SELECTION_MENU_CHAT_ID then
+                list[#list + 1] = id
+                break
+            end
+        end
+        list = Constants.orderedBy(list, f.selection_menu_order)
+    end
+    -- "Chat/Action" (step 3): there unless its own switch is off, where
+    -- the reader's list puts it, else last
+    local chat_id, at = Constants.SELECTION_MENU_CHAT_ID, nil
+    for i, id in ipairs(list) do
+        if id == chat_id then at = i break end
+    end
+    if f.selection_menu_chat == false then
+        if at then table.remove(list, at) end
+    elseif not at then
+        list[#list + 1] = chat_id
+    end
+    return list, following
+end
+
+-- Whether an action has a row in the menu now
+function ActionService:isInSelectionMenu(action_id)
+    for _idx, id in ipairs((self:getSelectionMenuActions())) do
+        if id == action_id then return true end
+    end
+    return false
+end
+
+-- The row "Chat/Action" as the manager lists it (no action: a row of the
+-- menu that opens the input window on the selection; the manager and the
+-- menu word it)
+function ActionService.selectionMenuChatRow()
+    return { id = Constants.SELECTION_MENU_CHAT_ID, menu_row = true }
+end
+
+-- Every action that can be a row, with its place in the menu
+-- Returns array of { action, in_menu, menu_position }, and whether the list follows
+function ActionService:getAllHighlightActionsWithSelectionMenuState()
+    local menu_ids, following = self:getSelectionMenuActions()
+    local positions = {}
+    for i, id in ipairs(menu_ids) do positions[id] = i end
+    local result = {}
+    for _idx, action in ipairs(self:getAllActions("highlight", true) or {}) do
+        if ActionService.fitsSelectionMenu(action) then
+            table.insert(result, {
+                action = action,
+                in_menu = positions[action.id] ~= nil,
+                menu_position = positions[action.id],
+            })
+        end
+    end
+    local chat_id = Constants.SELECTION_MENU_CHAT_ID
+    table.insert(result, {
+        action = ActionService.selectionMenuChatRow(),
+        in_menu = positions[chat_id] ~= nil,
+        menu_position = positions[chat_id],
+    })
+    table.sort(result, membershipFirstComparator("in_menu", "menu_position"))
+    -- positions as the manager shows them: 1..n over the rows that exist
+    local n = 0
+    for _idx, item in ipairs(result) do
+        if item.in_menu then
+            n = n + 1
+            item.menu_position = n
+        end
+    end
+    return result, following
+end
+
+-- "Chat/Action" is stored only where the reader moved it: at the end it
+-- stands there anyway, and an action added later goes before it.
+local function withoutLastChatRow(list)
+    if type(list) == "table" and list[#list] == Constants.SELECTION_MENU_CHAT_ID then
+        local kept = {}
+        for i = 1, #list - 1 do kept[i] = list[i] end
+        return kept
+    end
+    return list
+end
+
+-- Write the reader's own list (nil = follow the Minimal Popup's again, in
+-- its own order). An own list carries its order, so an order kept for a
+-- followed list goes with either.
+function ActionService:setSelectionMenuActions(list)
+    local f = self.settings:readSetting("features") or {}
+    f.selection_menu_actions = withoutLastChatRow(list)
+    f.selection_menu_order = nil
+    self.settings:saveSetting("features", f)
+    self.settings:flush()
+end
+
+-- Write the reader's own ORDER for a list that keeps following the Minimal
+-- Popup's (B858): rows moved, none added or removed.
+function ActionService:setSelectionMenuOrder(list)
+    local f = self.settings:readSetting("features") or {}
+    f.selection_menu_order = withoutLastChatRow(list)
+    self.settings:saveSetting("features", f)
+    self.settings:flush()
+end
+
+-- Toggle an action's row. A followed list becomes the reader's own at the
+-- first change, starting from what the menu shows.
+-- Returns: true if now in the menu, false if removed
+function ActionService:toggleSelectionMenuAction(action_id)
+    -- "Chat/Action" has a switch of its own: the list, and whether it
+    -- follows the Minimal Popup's, stay as they are
+    if action_id == Constants.SELECTION_MENU_CHAT_ID then
+        local f = self.settings:readSetting("features") or {}
+        local was_off = f.selection_menu_chat == false
+        if was_off then
+            f.selection_menu_chat = nil   -- on is the default: nothing stored
+        else
+            f.selection_menu_chat = false
+        end
+        self.settings:saveSetting("features", f)
+        self.settings:flush()
+        return was_off
+    end
+    local list = self:getSelectionMenuActions()
+    for i, id in ipairs(list) do
+        if id == action_id then
+            table.remove(list, i)
+            self:setSelectionMenuActions(list)
+            return false
+        end
+    end
+    -- (before "Chat/Action" where that still stands last)
+    if list[#list] == Constants.SELECTION_MENU_CHAT_ID then
+        table.insert(list, #list, action_id)
+    else
+        list[#list + 1] = action_id
+    end
+    self:setSelectionMenuActions(list)
+    return true
+end
+
+-- Move an action's row up or down among the rows the manager shows (an id
+-- whose action is gone keeps its place in the stored list and is stepped over).
+-- A list that follows the Minimal Popup's keeps following: only its order is
+-- stored (the maintainer, 2026-12-08: "should follow minimal popup stay
+-- checked even if you reorganize them, as long as you dont remove or add?").
+function ActionService:moveSelectionMenuAction(action_id, direction)
+    local list, following = self:getSelectionMenuActions()
+    local shown = {}
+    for i, id in ipairs(list) do
+        if id == Constants.SELECTION_MENU_CHAT_ID
+            or ActionService.fitsSelectionMenu(self:getAction("highlight", id)) then
+            shown[#shown + 1] = i
+        end
+    end
+    for k, i in ipairs(shown) do
+        if list[i] == action_id then
+            local j = shown[direction == "up" and k - 1 or k + 1]
+            if j then
+                list[i], list[j] = list[j], list[i]
+                if following then
+                    self:setSelectionMenuOrder(list)
+                else
+                    self:setSelectionMenuActions(list)
+                end
+            end
+            return
+        end
     end
 end
 

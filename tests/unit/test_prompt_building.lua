@@ -2849,8 +2849,9 @@ local function runNearbyTextTests()
         TestRunner:assert(dialogs:find('.allows("nearby_text",', 1, true) ~= nil
             and dialogs:find('{ kind = "nearby_text", required = false }', 1, true) ~= nil,
             "the freeform Send gates and asks for its ambient context")
-        TestRunner:assert(dialogs:find("if not is_xray_chat then\n                configuration.features._data_once = nil", 1, true) ~= nil,
-            "a new dialog starts without the last chat's allowance (the X-Ray chat keeps its own)")
+        TestRunner:assert(dialogs:find("at its Send, not before this dialog opens (B839)\n            configuration.features._data_once = nil", 1, true) ~= nil
+            and dialogs:find("if not is_xray_chat then\n                configuration.features._data_once = nil", 1, true) == nil,
+            "a new dialog starts without the last chat's allowance (the X-Ray chat's too: it is asked at its Send)")
         -- The chat's allowance ends with it
         TestRunner:assert(dialogs:find("shared_features._data_once = nil", 1, true) ~= nil,
             "the Send's private copy takes the chat's allowance; the shared table drops it")
@@ -2864,8 +2865,20 @@ local function runNearbyTextTests()
         local main = read("main.lua")
         local tp = main:find("function AskGPT:translateCurrentPage", 1, true)
         local tp_end = tp and main:find("\nend\n", tp, true)
-        TestRunner:assert(tp and tp_end and main:sub(tp, tp_end):find('kinds = { "nearby_text" }', 1, true) ~= nil,
-            "Page translate asks for the current page")
+        -- the question is one function now, shared with a machine translation
+        -- of a page done again by the model (B785): Translate Page asks through
+        -- it before it runs, and it asks for the page as the text around a tap
+        local page = tp and tp_end and main:sub(tp, tp_end) or ""
+        local ask_at = page:find("self:_withPageAccess(translate_action", 1, true)
+        local run_at = page:find("Dialogs.executeDirectAction(", 1, true)
+        TestRunner:assert(ask_at ~= nil and run_at ~= nil and ask_at < run_at,
+            "Page translate asks for the current page before it runs")
+        local wa = main:find("function AskGPT:_withPageAccess", 1, true)
+        local wa_end = wa and main:find("\nend\n", wa, true)
+        local asker = wa and wa_end and main:sub(wa, wa_end) or ""
+        TestRunner:assert(asker:find('kinds = { "nearby_text" }', 1, true) ~= nil
+            and asker:find("withAccess(self, translate_action", 1, true) ~= nil,
+            "the page's question asks for the text around what you tap")
     end)
 end
 

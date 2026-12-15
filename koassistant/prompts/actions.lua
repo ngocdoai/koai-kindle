@@ -24,6 +24,9 @@ local Constants = require("koassistant.core.constants")
 --   thinking_budget  - Token budget when extended_thinking="on" (1024-32000, default 4096)
 --   api_params       - Optional API parameters: { temperature, max_tokens }
 --   skip_language_instruction - Don't include user's language preferences in system prompt (optional)
+--   skip_language_line - A built-in whose prompt names its answer's language in words: no line
+--                      naming the answer language at its request's end (B891,
+--                      SystemPrompts.answerLanguageLine; a language placeholder needs none)
 --   skip_domain      - Don't include the domain layer in the system prompt (optional)
 --   skip_background  - Per-book Background gate (book_background_plan.md §3), tri-state:
 --                      nil = follow skip_domain (default), true = never send it,
@@ -66,6 +69,12 @@ local Constants = require("koassistant.core.constants")
 --   local_note       - Details-view note replacing the generic "local action: no AI
 --                      call is made" line — for local handlers that DO call an API
 --                      (image_gen); translated string (optional)
+--   popup_only       - With menu_button: a button of the dictionary popup alone
+--                      (lookup_chat); the highlight menu's manager does not list it.
+--   keeps_koa_mark   - The button keeps its (KOA) mark where the reader marks only the
+--                      names KOReader has too (Constants.koaLabel): it stands among
+--                      KOReader's own buttons under a name that says nothing of this
+--                      plugin (lookup_chat, B875; book_info's About in the file browser)
 --   menu_button      - A button of the highlight menu and the dictionary popup, not an
 --                      action on the selection (model_switch): it goes first when added,
 --                      and the input dialogs and the bypass pickers leave it out
@@ -722,7 +731,7 @@ Use plain language first, adding the technical term in parentheses when it helps
         description = _("Generate an image of the selected passage."),
         context = "highlight",
         local_handler = "image_gen",
-        local_note = _("This action skips the chat pipeline. With Write the prompt with AI on (the default) it sends two requests: your chat provider's fast model writes the prompt from the material below, then the image provider draws it; with it off, the framed prompt goes straight to the image provider. A tap opens the picture's options first (a note, X-Ray entries, the style, shape, detail, provider and model; a change there is the setting itself, as in Settings → Advanced → Image Generation)."),
+        local_note = _("This action skips the chat pipeline. With Write the prompt with AI on (the default) it sends two requests: a text model writes the prompt from the material below (your chat model, unless Prompt writer names another), then the image provider draws it; with it off, the framed prompt goes straight to the image provider. A tap opens the picture's options first (a note, X-Ray entries, the style, shape, detail, provider and model; a change there is the setting itself, as in Settings → Advanced → Image Generation)."),
         requires_image_provider = true,
         in_highlight_menu = 9,  -- A9 pare-down 2026-08-17: last, it is conditional (maintainer)
         exclude_from_compact = true,
@@ -758,6 +767,29 @@ Use plain language first, adding the technical term in parentheses when it helps
         in_highlight_menu = 1,
         local_note = _("A button, not an action: it sends nothing. A pick changes your model for everything after, as Settings → Model does. The highlight menu and the dictionary popup can show it."),
         menu_button = true,
+        exclude_from_compact = true,
+        no_duplicate = true,
+        builtin = true,
+    },
+    -- The chat button of KOReader's lookup window (B842; the maintainer,
+    -- 2026-12-05: "we have no way to chat about the whole entry as it shows"):
+    -- the input window on the entry the window shows (a dictionary entry, a
+    -- commentary, a Wikipedia article), for a typed question or an action
+    -- about all of it (main.lua draws it, AskGPT:chatAboutLookup). A member of
+    -- the Dictionary Popup list alone (`popup_only`): placed, moved and
+    -- removed in that list's manager, which is its setting; there by default,
+    -- after the actions.
+    lookup_chat = {
+        id = "lookup_chat",
+        text = _("Chat"),
+        description = _("Opens the input window on the entry this window shows (a dictionary entry, a commentary, a Wikipedia article): type a question about it or pick an action."),
+        context = "highlight",
+        local_handler = "lookup_chat",
+        in_dictionary_popup = 7,
+        local_note = _("A button, not an action: nothing is sent until you send a message or run an action in the window it opens. The chat is about the whole entry as shown; to ask about a few words of it, select them in the window. KOReader's dictionary and Wikipedia window show it."),
+        menu_button = true,
+        popup_only = true,
+        keeps_koa_mark = true,
         exclude_from_compact = true,
         no_duplicate = true,
         builtin = true,
@@ -1564,6 +1596,10 @@ Actions.book = {
         reasoning_config = "off",  -- Straightforward recall doesn't benefit from reasoning
         doi_web_override = true,
         text = _("About"),
+        -- the file browser's long-press menu: "About" alone reads as KOReader's own
+        -- (beside its Book information), so it keeps its (KOA) mark under the
+        -- shipped "only names KOReader has too" (the maintainer, 2026-12-09)
+        keeps_koa_mark = true,
         description = _("Comprehensive overview: what the work is about, its themes, significance, and reading experience. Based on AI knowledge: no book data needed."),
         context = "book",
         template = "book_info",

@@ -22,7 +22,7 @@ The X-Ray is saved with the book. Build it once, then update it as you read furt
 
 **X-Ray does not send your highlights.** The browser matches your highlights on the device and lists them on each entry page. They leave the device only if you then chat about that entry: on Ask that chat asks first, under Never they stay out, and only a provider your highlights value allows receives them. See [Privacy and Data](Privacy-and-Data).
 
-**Building needs the book open.** X-Ray reads the live document, so it is not among the file browser's actions. An X-Ray you built can still be opened from the file browser: long-press the book → **Book Hub (KOA)** (its X-Ray, chats, notebook and settings in one place) or **View Artifacts (KOA)**.
+**Building needs the book open.** X-Ray reads the live document, so it is not among the file browser's actions. An X-Ray you built can still be opened from the file browser: long-press the book → **Book Hub** (its X-Ray, chats, notebook and settings in one place) or **View Artifacts**.
 
 ## X-Ray and X-Ray (Simple)
 
@@ -53,7 +53,7 @@ Tapping X-Ray always opens its popup, whatever the coverage. Without an X-Ray it
 
 Rows with nothing to offer are left out, and a group holding a single row shows that row directly. While a build or a background update runs, its progress row (tap to cancel) takes the update row's place. The title adds your position and what is waiting ("You're at 34%. The next checkpoint (40%) is already built and installs when you reach it."), and "Last auto-update failed" with the reason after a background update failed. The popup redraws itself while it is open.
 
-Without an X-Ray, the popup shows **Create X-Ray…**, the Section X-Rays group, a Versions group when archived versions or checkpoints exist, the Automatic X-Ray row, and **Marking & lookup…** when the book has section X-Rays or belongs to a group whose other books have X-Rays.
+Without an X-Ray, the popup shows **Create X-Ray…**, **Import a story guide…** (for the open book: [Story guides from BookOrbit](#story-guides-from-bookorbit)), the Section X-Rays group, a Versions group when archived versions or checkpoints exist, the Automatic X-Ray row, and **Marking & lookup…** when the book has section X-Rays or belongs to a group whose other books have X-Rays.
 
 ### The creation form
 
@@ -154,8 +154,6 @@ A book follows its group's value only once that value is applied to it (the grou
 
 ## Browsing the X-Ray
 
-![The X-Ray browser: categories with their counts, then Mentions, Search and Full View](https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/Xraybrowser.png)
-
 An X-Ray opens in a browsable category menu, not as a plain document. Each category shows its count:
 
 - **Fiction**: Cast, World, Ideas, Lexicon, Story Arc, then Current State (or Conclusion).
@@ -168,16 +166,24 @@ Current State and Current Position appear on an X-Ray that stops short of the en
 - **Mentions**: the entries a chapter mentions.
 - **Search X-Ray**.
 - **Full View**: the whole X-Ray as a rendered document in the chat viewer, with export.
-- **X-Ray chats**: the chats you started from this book's entries, with their count.
+- **X-Ray chats**: the chats you started from this book's entries, with their count. A section X-Ray's own browser has the row too, so a book that has only section X-Rays still has a way to them; the list is the book's, whichever X-Ray an entry was opened from. In Chat History the same chats carry **X-Ray ·** before their title.
 - The book's other saved results: a single one under its own name, several under **Other Artifacts…**.
 
 If your device has emoji fonts, Settings → Display Settings → Emoji → Emoji Menu Icons adds an icon to each category. The ☰ menu holds the version rows, the merges and more; see [The browser menu](#the-browser-menu).
+
+Tap a category for its entries. Each row has the entry's name in bold, a person's or a work's role beside it, and the start of its description on a second line. A Story Arc or Argument Development row ends with its chapter, and an entry carried from another book ends with that book (**Book 2** in a series, its title otherwise). When a description opens with the entry's own name, the line starts after the name and is marked **…**, because the name stands right above it. Settings → Reading & Library → X-Ray → Entry Lists switches to **Names only**: one line per entry, with the role at the end of the row and a little more on each page. Search results, the lists **Look up in X-Ray** opens and the list you pick from when you link a carried name use the same rows and follow the same setting.
+
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/xray-browser.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/xray-browser.png" width="300" alt="An X-Ray's first page: the categories with their counts, then Current State, Mentions, Search X-Ray and Full View"></a> <a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/xray-entry-list.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/xray-entry-list.png" width="300" alt="A category's entries: each name in bold, its role beside it, the start of its description below"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 The browsable menu was first inspired by the [X-Ray Plugin for KOReader by 0zd3m1r](https://github.com/0zd3m1r/koreader-xray-plugin). Chapter distribution, linkable connections and local lookup were informed by [Dynamic X-Ray by smartscripts-nl](https://github.com/smartscripts-nl/dynamic-xray), a comprehensive manual X-Ray system with curated character databases, live page markers and a custom histogram widget. KOAssistant differs by generating the X-Ray with AI instead of curating it by hand, and by using menus instead of custom widgets, but Dynamic X-Ray showed the value of per-entry chapter tracking and cross-reference linking.
 
 ### Entry pages
 
 Tap an entry for its page: its description, the aliases the AI found (a nickname, a formal name, a title; shown for every category), and its connections as buttons.
+
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/xray-entry.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/xray-entry.png" width="360" alt="An entry's page: its other names and its description, then Chapter Appearances, AI Wiki, More… and its connections as buttons"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 Under the description, **First appears** and **Last seen** name the chapter and page where the book first writes the entry's name and where it last does, as far as you have read (with spoiler protection off, or in a finished book, the second line reads **Last appears** and counts the whole book). The two lines come from the book's name index, not from the AI, so they cost nothing and are exact; they show in EPUBs once the index holds the entry's names (the underlines keep it up to date, and Chapter Appearances builds it when asked). They are on the page only: **Chat about this** does not send them.
 
@@ -190,7 +196,7 @@ Along the bottom:
 
 Entries of Story Arc, Argument Development, Arguments, Findings and Figures & Data, and the status entry, have no Chapter Appearances or AI Wiki button, and More… only when the entry was added from the carried list, can be illustrated or has pictures.
 
-**Connections.** Character connections and cross-category references (places to characters, themes to characters, and so on) are buttons that open the referenced entry. References are matched across all categories by name, alias and partial name, and repeated links to the same entry are always collapsed. Settings → Reading & Library → X-Ray → Connection Buttons per Entry caps how many boxes they may take (default 9, range 0-30): past the cap the last box becomes **All connections (N)…**; at or under it, the full list with the relationship text is in More… (**List connections (N)…**). 0 draws no buttons and lists every connection instead.
+**Connections.** Character connections and cross-category references (places to characters, themes to characters, and so on) are buttons that open the referenced entry. References are matched across all categories by name, alias and partial name, and repeated links to the same entry are always collapsed. Settings → Reading & Library → X-Ray → Connection Buttons per Entry caps how many boxes they may take (default 9, range 0-30): past the cap the last box becomes **All connections (N)…**; at or under it, the full list with the relationship text is in More… (**List connections (N)…**). 0 draws no buttons and lists every connection instead. A row of that list opens the entry it names; that page's **←** returns to the list, and Back from the list to the entry you started from.
 
 **More…** holds:
 
@@ -205,13 +211,14 @@ In a book group, an entry page also lists what the group's other X-Rays say abou
 
 ### Chapter Appearances
 
-![Chapter Appearances: mentions per chapter with comparison bars](https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/xrayapps.png)
-
 **Chapter Appearances** on an entry page shows the book's whole table of contents as a tree, with a mention count and a comparison bar at every level. Parent rows expand and collapse, and the current chapter is bold. Settings → Reading & Library → X-Ray → Chapter Appearances Rows sets the density: Compact (20 rows per page, the default) or KOReader's own table of contents settings (its items per page and font size).
+
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/xray-chapter-appearances.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/xray-chapter-appearances.png" width="360" alt="Chapter Appearances: mentions per chapter with comparison bars, the chapters past the reader's place dimmed"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 - **Counting.** Every match of the entry's name and aliases is collected, overlapping matches are merged, and the unique matches counted, as KOReader's text search does. A match inside another entry's longer name counts only for that longer entry, so where the text has an entry's full name, it does not also count for an entry named by the surname alone (Mentions and the underlines follow the same rule). Names match as whole words: Chinese, Japanese, Korean and Thai names match inside words, and Arabic names match with or without vowel marks, at the start of a word or after the prefixes a word carries (such as و, ب or the article).
 - **Spoiler gating.** While spoiler protection is on, chapters beyond the greater of your X-Ray's coverage and your reading position are dimmed: tap one to reveal it (after a spoiler warning), or **Reveal all chapters** for all of them. The chapter that crosses your position counts only up to it. A complete X-Ray shows every chapter with no gating.
-- **Reading the mentions.** Tap a chapter with mentions for its mention list: one row per occurrence, with the sentence around it. Tap a row to jump there in the book, inside KOReader's own text search (its highlighting and next / previous; its magnifier opens the search box on the entry's name). A floating **← X-Ray** button brings you back to your reading position and the view you came from. **All appearances** opens the entry's mentions in the whole book (**All appearances (up to p. N)** while chapters are dimmed).
+- **Reading the mentions.** Tap a chapter with mentions for its mention list: one row per occurrence, with the sentence around it. Tap a row to jump there in the book, inside KOReader's own text search (its highlighting and next / previous; its magnifier opens the search box on the entry's name). A floating **← X-Ray** button in the page's top corner brings you back to your reading position and the view you came from. **All appearances** opens the entry's mentions in the whole book (**All appearances (up to p. N)** while chapters are dimmed).
 - **Chapters** come from the table of contents, with page ranges for books without one.
 - **The name index (EPUB).** Counts come from the book's name index: where each X-Ray name appears, found once in the background (a few seconds for a novel, up to a minute or two for a collected works on an e-reader) and kept next to the book, so the tree and the whole-book Mentions open at once afterwards. New names or aliases are found on their own, and a font or margin change indexes the book again for the new layout. The four most recent layouts are kept, so switching between portrait and landscape, or reading the book on another device whose sidecar folder is synced, does not index it again each time. If you open Chapter Appearances before the index is ready, it finds the names right then, with a message you can tap to cancel. A section X-Ray opens on its own pages at once and reads the rest of the book the first time you reveal beyond them. PDFs are searched each time.
 
@@ -223,9 +230,11 @@ In a book group, an entry page also lists what the group's other X-Rays say abou
 
 **Search X-Ray** finds any entry across all categories by name, alias or description. When the book has more than one X-Ray, a row at the bottom extends the search: **Search this book's section X-Rays (N)** from the main X-Ray, **Search the main X-Ray** or **Search the main X-Ray and other sections (N)** from inside a section. Results are grouped by X-Ray. In a book group, the other books' hits are in the same list, under **From *Title***. **Add "…" as an alias…** sits at the top of the results (see [Look up in X-Ray](#look-up-in-x-ray)).
 
+Each result is a row like a category page's: the name, a role beside it, and a line of description underneath, with the entry's category at the end of the row (a carried entry's book instead: **Book 2**). An entry found by a word of its description is tagged **(desc.)**, and its line is the sentence that holds the word, starting a few words before it when the sentence is long. One found by another of its names is tagged **(alias)**. With Entry Lists on **Names only**, a result is its name with the category in the right column.
+
 ### Chat about an entry
 
-**Chat about this** on an entry page starts a chat with the entry as context, for follow-up questions. The entry goes with a note that it is AI-generated analysis, not text from the book. The chat opens with a short set of actions (Explain, Elaborate, ELI5, Fact Check and Connect by default); change them with the gear icon → **Choose and Sort Actions…**. Actions that read around a selection in the book (Explain in Context, Analyze in Context) are not offered, since an entry is not text from the book. The entry's text follows what the X-Ray was built from, and your highlights that mention the entry ride along where highlights may go: one question the first time for what is still on Ask, a refusal when a kind the X-Ray was built from is set to Never. The chat is saved with the book the X-Ray belongs to, even when another book is open, and the **X-Ray chats** row of the category menu lists these chats.
+**Chat about this** on an entry page starts a chat with the entry as context, for follow-up questions. (Words you select on the page, or on the entry's card over the book's page, have a **Chat/Action** row in the selection menu: an X-Ray chat about the entry with those words as its subject. The entry's text goes along as context, asked for at Send while the book's text is on Ask, and the same holds for a quick action run on those words: [Chat Windows](Chat-Windows#chataction-on-selected-words).) The entry goes with a note that says what an X-Ray is (a reader's guide an AI wrote from the book's text: analysis, not text from the book) and asks the AI to use that as background and not to talk about it. The chat opens with a short set of actions (Explain, Elaborate, ELI5, Fact Check and Connect by default); change them with the gear icon → **Choose and Sort Actions…**. Actions that read around a selection in the book (Explain in Context, Analyze in Context) are not offered, since an entry is not text from the book. The entry's text follows what the X-Ray was built from, and your highlights that mention the entry ride along where highlights may go. Nothing is asked to open the chat: the question for what is still on Ask comes when you tap **Send** or one of the actions (**Cancel** keeps what you typed), and a kind the X-Ray was built from that is set to Never is refused there. The chat is saved with the book the X-Ray belongs to, even when another book is open, and the **X-Ray chats** row of the category menu lists these chats.
 
 ### AI Wiki
 
@@ -248,6 +257,7 @@ The X-Ray browser's ☰ menu holds:
 - **Carried entries: …**, when the book has carried entries: whether they also show inside the categories.
 - **Info**: model, progress, date, type, what it was built with (the preset, or Custom with its categories, depth and Current State), source, whether reasoning or web search was used, merges and the books background came from, how many checkpoints exist and which one is installed.
 - **Open Book**, when the X-Ray was opened from the file browser.
+- **Quick Settings**, last: the [panel](Setup-Gestures-and-Panels#quick-settings), over the browser.
 
 A version you are viewing gets **Install or delete this version…** (**Install or delete this checkpoint…** for a checkpoint) and **Other versions…** instead. A section X-Ray's menu has **Delete Section X-Ray** and **Info**.
 
@@ -281,7 +291,10 @@ Words on the page that match an X-Ray entry's name or alias get a discreet dotte
 
 An exact hit (tapping a marked word, or selecting text that matches an entry) opens a compact card first: the name, category and role, and a one-line identification, with the full entry one tap on the card away. Tapping elsewhere closes it. The card can be a **footnote panel** at the bottom of the screen (like KOReader's footnote popups, following the book's margins and font size) or a **floating popup** next to the tapped word, or you can turn the card off to open the full entry directly.
 
-For an entry in your installed X-Ray, the card shows its first sentence; **Card Shows** can make it show the whole entry: the description and what the entry's page has under it, such as its other names, its Significance and what other books add, without the connections (swipe to scroll it, in the footnote panel and in the floating popup alike). The footnote panel shows Arabic, Persian, Urdu, Hebrew and Devanagari names and text in the same faces as the chat windows ([Chat Windows](Chat-Windows#markdown-and-plain-text)). A card also says where an entry comes from: **From the section X-Ray: *section*** for a section X-Ray's entry, **Also in *Title*'s X-Ray** when other books of the group know the name too, and the carried list or the book's name for a name this book has not reached.
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/xray-card.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/xray-card.png" width="360" alt="A page of a book with names underlined, and the card of the tapped one at the foot of the screen"></a><br>
+<sub>KOAssistant 0.26.0</sub>
+
+For an entry in your installed X-Ray, the card shows its first sentence; **Card Shows** can make it show the whole entry: the description and what the entry's page has under it, such as its other names, its Significance and what other books add, without the connections (swipe to scroll it, in the footnote panel and in the floating popup alike). Both show Arabic, Persian, Urdu, Hebrew and Devanagari names and text in the same faces as the chat windows ([Chat Windows](Chat-Windows#markdown-and-plain-text)). The floating popup is drawn as an answer's popup is: it follows your chat windows' view (Markdown or Plain Text) and font, at the Minimal Popup's font size when you set one, and its text can be selected as in a chat window: hold a word to look it up, hold and drag for the selection menu with Copy, Translate, your quick actions and Chat/Action ([Selecting text in a window](Chat-Windows#selecting-text-in-a-window)). A card also says where an entry comes from: **From the section X-Ray: *section*** for a section X-Ray's entry, **Also in *Title*'s X-Ray** when other books of the group know the name too, and the carried list or the book's name for a name this book has not reached.
 
 ### Upcoming entities
 
@@ -295,7 +308,7 @@ Selecting text, or looking up a word in the dictionary, when it exactly matches 
 
 Select text while reading and tap **Look up in X-Ray** (in the highlight menu and the dictionary popup, once the book has any X-Ray, main or section) for an instant lookup in the saved X-Ray: no AI call, no network. It handles multi-word names, which tapping a single word in the text cannot. It searches names and aliases, not descriptions, so a common word does not hit every entry whose description uses it.
 
-- An exact name or alias match opens that entry; several entries sharing the name give a short chooser. Partial matches always open a results list (a lone partial match is never opened for you), grouped by X-Ray when they span several.
+- An exact name or alias match opens that entry; several entries sharing the name give a short chooser. Partial matches always open a results list (a lone partial match is never opened for you), grouped by X-Ray when they span several, with the rows [Search X-Ray](#search-x-ray) shows.
 - With more than one X-Ray (the main X-Ray and section X-Rays), it searches them all at once.
 - In a book group, a name this book has no entry for is answered from its carried list, then from the group's other X-Rays.
 - When a lookup finds nothing, its message offers **Add as alias of an entry…**; when it finds the wrong entries, the results list starts with **Add "…" as an alias…**. Pick the entry the name belongs to, and it is remembered for this book, so marking and lookup recognize it from then on. When your X-Ray is well behind your position, the no-results message also hints that updating it may find the entry.
@@ -442,6 +455,36 @@ Search and marking use every X-Ray of the book, main and sections. Section X-Ray
 
 > **Tip:** Section X-Rays suit books too large for one detailed X-Ray, and books whose chapters cover separate topics (textbooks, academic works, religious texts read chapter by chapter). Rather than trimming the whole document with hidden flows, a section gives a deep analysis of one part while the full document stays available to other actions. They also suit pivotal scenes in novels, essays in a collection, or an introduction you want to refer to on its own. To cut away what you never want analyzed (bibliography, indexes, notes, apparatus), use [hidden flows](#hidden-flows-and-tables-of-contents); the two work together. Other text-extraction actions can be scoped to a section too; see [Reading Analysis Actions](Reading-Analysis-Actions).
 
+## Story guides from BookOrbit
+
+[BookOrbit](https://github.com/bookorbit/bookorbit) is a self-hosted library app. Its **story guides** describe the people of a book chapter by chapter, and a guide can be saved as a `.storyguide` file and shared. KOAssistant imports such a file and shows it as the book's X-Ray. No AI provider is asked for it and it costs nothing.
+
+**Importing one:**
+
+1. Put the `.storyguide` file on your device (beside the book is handy: the file picker starts there).
+2. Open the book, tap **X-Ray**, then **Import a story guide…**. The row is there for an open book that has no X-Ray of its own (main or section).
+3. In KOReader's file picker, **long-press** the file and confirm.
+4. KOAssistant checks the guide against your copy (a few seconds; tap the message to cancel) and says whose guide it is, what it holds and how it fits. **Show story guide** keeps it with the book and opens it.
+
+**How it fits your copy.** A guide is made from one edition's text and is placed in yours by passages both hold, so another edition of the same text still fits ("It fits your copy", or "most of your copy" where parts differ and a line may show a little early or late). A different text (another translation) or a book with fixed pages (a PDF) cannot be lined up: there you choose between **Follow my position roughly** (by how far you are in the book, one chapter behind) and **Show everything**.
+
+**Reading with it.** The X-Ray page is titled **Story guide (N of M chapters)**. What the guide says about a chapter appears once you have finished that chapter: on the page that opens the next one, a few seconds after you turn to it, never a page before. Until the first chapter's end there is nothing to show. The page, Look up in X-Ray, search, Mentions and the [underlines and cards](#marks-and-cards-while-you-read) work as they do for an X-Ray; someone the guide first describes in the chapter you are reading is underlined as [upcoming](#upcoming-entities).
+
+- **Spoiler protection decides.** With [spoiler protection](Spoiler-Protection) on for the book (the default) the guide follows your reading. With it off (or the book marked Finished, or Research mode on) the whole guide is shown at once: the import says so and its button reads **Show the whole guide**, the page is titled **Story guide (everything)**, and **Spoiler protection: … ▾** in the guide's menu changes it on the spot.
+- **After a jump** (the table of contents, a position synced from another device) the guide waits: a jump over several chapters and more than a quarter of the book is not followed. The X-Ray button then offers **Show it up to my page (through …)**.
+- **It only moves forward by itself.** Paging back keeps what you have read; **Show it only up to my page** takes it back.
+
+**The guide's menu** (the X-Ray button, and ☰ on the guide's page): **Open story guide**, **Show it up to my page**, **Spoiler protection: … ▾**, **About this story guide** (whose it is, the file it came from, how it fits) and **Remove story guide…** (asks first; nothing you made is deleted, and the file can be imported again). A guide has no update, rebuild, version, merge or entry edit: its pages are made from the file. Which names are underlined ([Managing entries](#managing-entries), Names and matching) is yours to set as for any X-Ray.
+
+**What is taken from a guide:** the people it describes, their relationships, and its chapter summaries (under Story Arc). The people are listed with those the guide has said most about so far first. Names it only lists, with nothing written about them, are left out, and the import says how many.
+
+**Good to know:**
+
+- A chat about an entry and an AI Wiki page ask your AI provider, as for any X-Ray. Nothing is asked first, since a guide's entry holds none of your book's text, highlights or notes.
+- Automatic X-Ray builds nothing for a book that shows a guide, and a guide's entries are not carried into the other books of a [group](#series-and-book-groups).
+- The file is kept with the book's own settings and follows the book when you move it. **Delete all** for the book (the Book Hub's ☰) removes the guide with the rest.
+- After a font-size change the guide still follows the text. In a book whose chapters run on without a page break, a chapter's lines can then show up to a page late, never early.
+
 ## Series and book groups
 
 Books in a group (a series or a project) share X-Ray knowledge:
@@ -490,7 +533,7 @@ This works for EPUB and PDF. The hidden content is simply invisible to KOAssista
 ## Related
 
 - [Book Groups and Series](Book-Groups-and-Series): carried entries, Link and AI merge across a series or project.
-- [Spoiler Protection](Spoiler-Protection): how protection decides checkpoint installs, and what the AI is told.
+- [Spoiler Protection](Spoiler-Protection): how protection decides checkpoint installs and what an imported story guide shows, and what the AI is told.
 - [Book Settings and Book Hub](Book-Settings-and-Book-Hub): every per-book X-Ray row, and the Book Hub.
 - [Artifacts and Caching](Artifacts-and-Caching): View Artifacts, the other saved results, context windows and costs.
 - [Research Mode](Research-Mode): the academic X-Ray and DOI detection.

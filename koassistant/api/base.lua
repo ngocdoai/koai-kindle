@@ -672,7 +672,11 @@ end
 --- @param opts table: { method = "GET"|"POST" (default GET), headers = table,
 ---                      body = string|nil, resolved_ip = string|nil,
 ---                      timeout = seconds (default 120),
----                      max_response_bytes = number|nil }
+---                      max_response_bytes = number|nil,
+---                      redirect = false to follow no redirect (a request
+---                      that carries a key to a server the reader named: a
+---                      redirect would hand the key's header to another
+---                      host; the macOS path follows none either way) }
 --- @return number|nil status_code (nil = transport error), string body_or_error
 function BaseHandler.fetchInSubprocess(url, opts)
     opts = opts or {}
@@ -727,6 +731,7 @@ function BaseHandler.fetchInSubprocess(url, opts)
         method = method,
         headers = req_headers,
         sink = sink,
+        redirect = opts.redirect,
     }
     if opts.body then
         request.source = ltn12.source.string(opts.body)

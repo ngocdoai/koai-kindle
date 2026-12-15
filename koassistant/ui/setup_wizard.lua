@@ -173,36 +173,53 @@ function SetupWizard.probePrivacyF(features)
     return true, require("koassistant.ui.data_access").presetLabel(Gates.presetOf(features))
 end
 
--- The (KOA) mark on KOAssistant's buttons (B511): three per-surface keys
--- (Constants.KOA_SUFFIX_KEYS, shown unless false). Decided when any of them
--- is explicitly present; Show the mark writes true, so a kept default reads
--- as a decision (the privacy stamp's lesson). The detail says where it shows.
+-- The (KOA) mark on KOAssistant's buttons (B511, B875): three per-surface
+-- keys (Constants.KOA_SUFFIX_KEYS), each a choice of three read through
+-- Constants.koaMode. Decided when any of them is explicitly present; an
+-- answer here writes all three, so a kept default reads as a decision (the
+-- privacy stamp's lesson). The detail says what the three menus show.
 function SetupWizard.probeMarksF(features)
     local Constants = require("koassistant.core.constants")
-    local decided, shown, total = false, 0, 0
-    for _surface, key in pairs(Constants.KOA_SUFFIX_KEYS) do
-        total = total + 1
+    local decided, first, same = false, nil, true
+    for surface, key in pairs(Constants.KOA_SUFFIX_KEYS) do
         if features[key] ~= nil then decided = true end
-        if features[key] ~= false then shown = shown + 1 end
+        local mode = Constants.koaMode(surface, features)
+        if first == nil then first = mode elseif mode ~= first then same = false end
     end
     local detail
-    if shown == total then
-        detail = _("shown")
-    elseif shown == 0 then
+    if not same then
+        detail = _("set menu by menu")
+    elseif first == "none" then
         detail = _("hidden")
+    elseif first == "same_name" then
+        detail = _("shown only on names KOReader has too")
     else
-        detail = T(_("shown in %1 of %2 menus"), shown, total)
+        detail = _("shown")
     end
     return decided, detail
 end
 
+--- KOAssistant's selection menu in KOReader's own windows (B795; Menus &
+--- Buttons, Enhance text selection, off unless turned on). Decided once the
+--- reader answered the wizard's question or turned it on by hand: a stamp,
+--- since a settings reset writes the schema's default into the file and a
+--- stored off is no sign of a choice. The detail says where the menu opens.
+function SetupWizard.probeSelectionF(features)
+    local on = features.enhance_text_selection == true
+    return on or features._selection_menu_decided == true,
+        on and _("also in KOReader's windows") or _("in KOAssistant's windows only")
+end
+
 --- The providers with a usable key: a GUI key or an apikeys.lua key that is
 --- not the placeholder (a multi-key entry counts when it holds anything),
---- plus the OpenAI Subscription when its token is present. Sorted. Pure.
+--- plus the OpenAI Subscription when its token is present; a key that only
+--- draws pictures (ModelLists.isImageOnly) is not one. Sorted. Pure.
 function SetupWizard.keyedProviders(gui_keys, file_keys, has_oauth, is_placeholder)
     local seen, out = {}, {}
+    local ModelLists = require("koassistant.request.model_lists")
     local function add(provider, key)
-        if seen[provider] or type(provider) ~= "string" then return end
+        -- a key that only draws pictures (Replicate) connects no chat provider
+        if seen[provider] or type(provider) ~= "string" or ModelLists.isImageOnly(provider) then return end
         local keyed = (type(key) == "string" and not is_placeholder(key))
             or (type(key) == "table" and next(key) ~= nil)
         if keyed then
@@ -437,6 +454,8 @@ local function probeRaw(plugin, name)
         return decided, detail
     elseif name == "marks" then
         return SetupWizard.probeMarksF(f)
+    elseif name == "selection" then
+        return SetupWizard.probeSelectionF(f)
     elseif name == "gestures" then
         local data = readGesturesData(plugin)
         local count = SetupWizard.scanGestures(data)
@@ -1189,25 +1208,95 @@ function SetupWizard.stepMarks(plugin, ctx, next_step)
         advancing = true
         next_step()
     end
-    local function pick(shown)
+    -- value: what the three settings store (true = every button,
+    -- Constants.KOA_SAME_NAME = only names KOReader has too, false = never)
+    local function pick(value)
         UIManager:close(dialog)
         local f = feats(plugin)
-        for _surface, key in pairs(Constants.KOA_SUFFIX_KEYS) do f[key] = shown end
+        for _surface, key in pairs(Constants.KOA_SUFFIX_KEYS) do f[key] = value end
         saveFeats(plugin, f)
-        logger.dbg("KOAssistant wizard: button marks", shown and "shown" or "hidden")
-        table.insert(ctx.results, shown and _("Button marks: (KOA) shown") or _("Button marks: (KOA) hidden"))
+        logger.dbg("KOAssistant wizard: button marks", tostring(value))
+        local line
+        if value == false then
+            line = _("Button marks: (KOA) hidden")
+        elseif value == Constants.KOA_SAME_NAME then
+            line = _("Button marks: (KOA) only on names KOReader has too")
+        else
+            line = _("Button marks: (KOA) shown")
+        end
+        table.insert(ctx.results, line)
         advanceOnce()
     end
     local now = select(2, SetupWizard.probeMarksF(feats(plugin)))
     dialog = ButtonDialog:new{
         title = _("BUTTON MARKS") .. "\n" ..
-            _("KOAssistant adds buttons to the highlight menu, the dictionary popup and the file browser's long-press menu, beside KOReader's own. A (KOA) mark at the end of their names tells them apart, which helps when several plugins add buttons there.") .. "\n" ..
-            _("For example: Explain (KOA)") .. "\n" ..
+            _("KOAssistant adds buttons to the highlight menu, the dictionary popup and the file browser's long-press menu, beside KOReader's own. A (KOA) mark at the end of a name tells them apart.") .. "\n" ..
+            _("As shipped, it marks only the buttons whose name KOReader has too, such as Translate (KOA) and Dictionary (KOA).") .. "\n" ..
+            _("Marking every button, as in Explain (KOA), helps when several plugins add buttons there.") .. "\n" ..
             T(_("The mark is %1 now."), now),
         buttons = {
             {
-                { text = _("Show the mark"), callback = function() pick(true) end },
+                { text = _("Mark only names KOReader has too"), callback = function() pick(Constants.KOA_SAME_NAME) end },
+            },
+            {
+                { text = _("Mark every button"), callback = function() pick(true) end },
+            },
+            {
                 { text = _("Hide the mark"), callback = function() pick(false) end },
+            },
+            {
+                { text = _("Decide later"), callback = function()
+                    UIManager:close(dialog)
+                    advanceOnce()
+                end },
+            },
+        },
+        tap_close_callback = advanceOnce,
+    }
+    UIManager:show(dialog)
+end
+
+-- KOAssistant's selection menu in KOReader's own windows (B795; the
+-- maintainer, 2026-11-30: off by default, asked once). One answer writes the
+-- switch of Menus & Buttons and the stamp its probe reads. A CONFIGURE step:
+-- the welcome chain, the topic menu, and the update check of 0.26.0. The
+-- step says what the menu gives and names turning it on as the recommended
+-- answer; the default stays off (B826).
+function SetupWizard.stepSelection(plugin, ctx, next_step)
+    if not ctx.force and SetupWizard.probe(plugin, "selection") then
+        return next_step()
+    end
+    local UIManager = require("ui/uimanager")
+    local ButtonDialog = require("ui/widget/buttondialog")
+
+    local dialog
+    local advancing = false
+    local function advanceOnce()
+        if advancing then return end
+        advancing = true
+        next_step()
+    end
+    local function pick(on)
+        UIManager:close(dialog)
+        local f = feats(plugin)
+        f.enhance_text_selection = on
+        f._selection_menu_decided = true
+        saveFeats(plugin, f)
+        logger.dbg("KOAssistant wizard: selection menu in KOReader's windows", on and "on" or "off")
+        table.insert(ctx.results, on and _("Text selection: KOAssistant's menu in KOReader's windows too")
+            or _("Text selection: KOReader's own in its windows"))
+        advanceOnce()
+    end
+    local on_now = feats(plugin).enhance_text_selection == true
+    dialog = ButtonDialog:new{
+        title = _("TEXT SELECTION") .. "\n" ..
+            _("Text you select inside a KOAssistant window opens a small menu: Copy, Dictionary, Wikipedia, Translate and your quick actions (Quick Explain, Quick Define).") .. "\n" ..
+            _("KOAssistant can give the same menu to KOReader's own dictionary popup, text viewers and footnote popups. You can then translate or explain a few words of a definition or a footnote right where you are, and one held word is still looked up in the dictionary. Without it KOReader looks any selection up, or copies it, at once.") .. "\n" ..
+            (on_now and _("The menu is on there now.") or _("The menu is off there now.")),
+        buttons = {
+            {
+                { text = on_now and _("Keep it on") or _("Turn it on (recommended)"), callback = function() pick(true) end },
+                { text = on_now and _("Turn it off") or _("Leave it off"), callback = function() pick(false) end },
             },
             {
                 { text = _("Decide later"), callback = function()
@@ -1361,10 +1450,13 @@ function SetupWizard.stepFinish(plugin, ctx, next_step)
         buttons = {
             {
                 {
-                    text = _("Open a chat"),
+                    -- The panel where everything just set up is changed later
+                    -- (the maintainer, 2026-12-02; it offered a general chat,
+                    -- which is not what a reader came to set the plugin up for)
+                    text = _("Open Quick Settings"),
                     callback = function()
                         UIManager:close(dialog)
-                        plugin:onKOAssistantGeneralChat()
+                        plugin:onKOAssistantAISettings()
                     end,
                 },
                 {
@@ -1391,11 +1483,12 @@ local CHAIN = {
     { key = "language", fn = function(...) return SetupWizard.stepLanguage(...) end },
     { key = "icons",    fn = function(...) return SetupWizard.stepIcons(...) end },
     { key = "marks",    fn = function(...) return SetupWizard.stepMarks(...) end },
+    { key = "selection", fn = function(...) return SetupWizard.stepSelection(...) end },
     { key = "gestures", fn = function(...) return SetupWizard.stepGestures(...) end },
     { key = "finish",   fn = function(...) return SetupWizard.stepFinish(...) end },
 }
 
-local PROBED = { provider = true, privacy = true, language = true, icons = true, marks = true, gestures = true }
+local PROBED = { provider = true, privacy = true, language = true, icons = true, marks = true, selection = true, gestures = true }
 
 -- opts: force (run every step), mark_complete (write the completion flag at
 -- the finish step: the first interaction passes this; dev runs never do),
@@ -1480,6 +1573,7 @@ function SetupWizard.showTopicMenu(plugin)
         { key = "language", label = _("Language"),   step = SetupWizard.stepLanguage },
         { key = "icons",    label = _("Icons"),      step = SetupWizard.stepIcons },
         { key = "marks",    label = _("Button marks"), step = SetupWizard.stepMarks },
+        { key = "selection", label = _("Text selection"), step = SetupWizard.stepSelection },
         { key = "gestures", label = _("Gestures"),   step = SetupWizard.stepGestures },
     }
 
@@ -1537,6 +1631,7 @@ function SetupWizard.runUpdate(plugin)
         privacy = _("Privacy: every kind of data is now set to Ask, so the first action that needs it asks you first."),
         icons = _("Emoji icons: a check that they show, and the emoji font installed when KOReader has none."),
         gestures = _("The panels' gestures: every KOReader gesture on offer, a gesture in use replaceable."),
+        selection = _("Text selection: KOAssistant's selection menu can also open in KOReader's own dictionary popup and text viewers."),
     }
     local lines = {
         T(_("KOAssistant was updated to v%1."), version),
@@ -1622,7 +1717,7 @@ function SetupWizard.showDevMenu(plugin)
                 callback = function()
                     UIManager:close(dialog)
                     local lines = { _("Wizard probes (raw state):"), "" }
-                    for _idx, name in ipairs({ "provider", "privacy", "language", "icons", "marks", "gestures" }) do
+                    for _idx, name in ipairs({ "provider", "privacy", "language", "icons", "marks", "selection", "gestures" }) do
                         local configured, detail = probeRaw(plugin, name)
                         local state = configured and "✓" or "✗"
                         table.insert(lines, string.format("%s %s%s", state, name,

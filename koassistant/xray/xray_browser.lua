@@ -221,9 +221,11 @@ local function showSearchReturnButton(return_state)
     -- always propagates them to widgets below, so this overlay won't block the search dialog.
     btn.toast = true
 
-    -- Position at top-center (avoids keyboard overlap at bottom)
+    -- At the top (the search window's keyboard takes the bottom), in the
+    -- corner where a line ends: in the middle it stood on a chapter's heading
     local btn_width = btn:getSize().w
-    local pos_x = math.floor((Screen:getWidth() - btn_width) / 2)
+    local pos_x = Screen:getWidth() - btn_width - margin
+    if require("ui/bidi").mirroredUILayout() then pos_x = margin end
     local pos_y = margin
 
     XrayBrowser._search_return_overlay = btn
@@ -427,15 +429,10 @@ end
 --- inside Trapper:wrap (outside one, Trapper falls back to a blocking run).
 --- @return table|nil hits, nil when the reader cancelled
 local function gatherMentionHitsInSubprocess(ui, terms, exclude)
-    local Trapper = require("ui/trapper")
-    local info = require("koassistant.ui.waiting").message{ text = _("Searching the book… (tap to cancel)") }
-    UIManager:show(info)
-    UIManager:forceRePaint()
-    local completed, hits = Trapper:dismissableRunInSubprocess(function()
-        return gatherMentionHits(ui, terms, exclude)
-    end, info)
+    local completed, hits = require("koassistant.ui.waiting").runInSubprocess(
+        _("Searching the book… (tap to cancel)"),
+        function() return gatherMentionHits(ui, terms, exclude) end)
     if not completed then return nil end
-    UIManager:close(info)
     if type(hits) ~= "table" then
         require("koassistant.core.logger").warn("KOAssistant XrayBrowser: mention search process returned no result")
         return {}
@@ -919,15 +916,16 @@ local function handleTextSelection(text, hold_duration, opts)
         end
     end
 
-    local function clear_highlight()
+    local function text_widget()
         local viewer = opts.viewer
         -- KOReader renamed TextViewer.scroll_text_w to scroll_widget (2026-07)
         local sw = viewer and (viewer.scroll_widget or viewer.scroll_text_w)
-        if sw and sw.text_widget then
-            local tw = sw.text_widget
-            if tw.clearHighlight and tw:clearHighlight() then
-                tw:redrawHighlight()
-            end
+        return sw and sw.text_widget or nil
+    end
+    local function clear_highlight()
+        local tw = text_widget()
+        if tw and tw.clearHighlight and tw:clearHighlight() then
+            tw:redrawHighlight()
         end
     end
 
@@ -941,8 +939,15 @@ local function handleTextSelection(text, hold_duration, opts)
             -- Carry the X-Ray's SOURCE book so a bypass / dict-popup X-Ray
             -- lookup targets it, not whatever the reader has open
             dict_ui.dictionary._koassistant_lookup_book = opts.book_file or nil
-            dict_ui.dictionary:onLookupWord(text)
-            clear_highlight()
+            -- the dictionary bypass's answer is shown beside the word where it
+            -- stands in this window (B819); any other lookup clears the mark
+            -- (and gets the word's sentence from this window's text, B857)
+            if not ChatGPTViewer.lookupFromWindow(dict_ui.dictionary,
+                    ChatGPTViewer.windowSelection(ChatGPTViewer.selectionBoxes(text_widget()), clear_highlight),
+                    function() dict_ui.dictionary:onLookupWord(text) end,
+                    ChatGPTViewer.windowAt(opts.window, text_widget(), text)) then
+                clear_highlight()
+            end
             return
         end
     end
@@ -969,6 +974,10 @@ local function handleTextSelection(text, hold_duration, opts)
         document_path = doc_path,
         append_to_notebook = append_to_notebook,
         clear_highlight = clear_highlight,
+        selection_boxes = ChatGPTViewer.selectionBoxes(text_widget()),
+        text_widget = text_widget(),
+        -- what this window is, for a chat about the selection (B824)
+        window = opts.window,
     })
 end
 
@@ -1049,6 +1058,7 @@ function XrayBrowser:show(xray_data, metadata, ui, on_delete)
     self.ui = ui
     self.on_delete = on_delete
     self.nav_stack = {}
+    self._lines_page = nil
     self._mentions_spoiler_warned = nil
     -- Singleton hygiene (round 26): self IS the module table, so every per-view
     -- field must die with the previous view or it leaks into the NEXT book —
@@ -1178,6 +1188,9 @@ function XrayBrowser:show(xray_data, metadata, ui, on_delete)
         items_font_size = self.menu.items_font_size,
         items_mandatory_font_size = self.menu.items_mandatory_font_size,
     }
+    -- A row that carries a second line (item.list_row: the lists of entries)
+    -- is drawn inside the row this list builds for it
+    require("koassistant.ui.list_rows").install(self.menu)
     -- TOC-style expand/collapse for the appearances tree (readertoc idiom):
     -- a tap on the state-arrow side of a row with a state button toggles the
     -- node instead of selecting it; everything else keeps Menu's default
@@ -1199,6 +1212,9 @@ function XrayBrowser:show(xray_data, metadata, ui, on_delete)
         end
         return orig_onMenuSelect(menu_self, sel_item, pos)
     end
+    -- The browser is its X-Ray's own book's: whatever KOReader window is
+    -- opened over it belongs with it (ChatGPTViewer.ownerUnder, B829)
+    self.menu._koassistant_owner = self.metadata.book_file
     -- Hook into onCloseWidget for cleanup (only fires when widget is actually removed)
     local orig_onCloseWidget = self.menu.onCloseWidget
     self.menu.onCloseWidget = function(menu_self)
@@ -1320,9 +1336,43 @@ function XrayBrowser:_getChapterText(chapter)
     return raw, lower
 end
 
+--- The book's imported story guide, when THIS view is its live view (B840):
+--- nil for a section's view, an archived version and an X-Ray a model built.
+--- One read of the book's cache per view, kept for the view's own entry.
+--- @return table|nil the guide's record (story_guide_import.lua)
+function XrayBrowser:_storyGuide()
+    local file = self.metadata and self.metadata.book_file
+    if self.scope or not file or self.metadata.checkpoint then return nil end
+    local memo = self._story_guide_memo
+    local stamp = tostring(file) .. ":" .. tostring(self.metadata.timestamp)
+    if not memo or memo.stamp ~= stamp then
+        local live = require("koassistant.artifacts.action_cache").getXrayCache(file)
+        memo = { stamp = stamp, is_guide = require("koassistant.artifacts.action_cache").isStoryGuide(live)
+            and live.timestamp == self.metadata.timestamp }
+        self._story_guide_memo = memo
+    end
+    if not memo.is_guide then return nil end
+    return require("koassistant.xray.story_guide_import").record(file, self.ui) or nil
+end
+
+--- The book whose live X-Ray this view is, when a reader's edit may write
+--- it (a rename, a merge of two entries, a link): not a section's view, not
+--- an archived version, and not an imported story guide's view (B840: a
+--- guide's views are made from its file, and an edit would be gone at the
+--- next chapter's end). Which names are matched is kept beside the X-Ray and
+--- is not an edit of it: that stays for a guide too.
+--- @return string|nil the book's file
+function XrayBrowser:_editableMain()
+    if self.scope or self.metadata.checkpoint or not self.metadata.book_file then return nil end
+    if self:_storyGuide() then return nil end
+    return self.metadata.book_file
+end
+
 --- Build the main title for the browser
 --- @return string title
 function XrayBrowser:buildMainTitle()
+    local guide = self:_storyGuide()
+    if guide then return require("koassistant.xray.story_guide_ui").titleFor(guide) end
     if self.scope then
         local scope_title = T(_("X-Ray § %1"), self.scope.label)
         if self.metadata.timestamp then
@@ -1440,6 +1490,112 @@ function XrayBrowser:_carriedView()
         and self.metadata.plugin and self.metadata.book_file) and true or false
 end
 
+--- Whether a list of entries shows a line of description under each name
+--- (the default) or the names alone (Settings: X-Ray, Entry Lists; B906).
+--- @param features table|nil The reader's settings
+function XrayBrowser.describedRows(features)
+    return not (type(features) == "table" and features.xray_entry_lists == "names")
+end
+
+function XrayBrowser:_describedRows()
+    return XrayBrowser.describedRows(self.metadata and self.metadata.configuration
+        and self.metadata.configuration.features)
+end
+
+--- One row of a list of search results, built once for every such list (the
+--- browser's results page and its other X-Rays' results, the lookup's lists
+--- in dialogs.lua), so they read alike. With a line of description under
+--- each name: the name, a person's or a work's role beside it, `label` at
+--- the row's end, and under them the entry's first sentence or, for an entry
+--- found by its text, the sentence that holds the match. With names alone:
+--- the row of before, `label` in the right column and the name indented
+--- under a group's heading.
+--- @param r table { name, item, category_key, label, names_label,
+---   match_field, holds, indent }: item = the entry or a carried entry;
+---   label = what the row's end says; names_label = the same, fitted for the
+---   right column (default: label); holds = XrayParser.searchMatcher(query);
+---   indent = the row stands under a group's heading
+--- @param described boolean XrayBrowser.describedRows(features)
+--- @return table row The caller adds its callback
+function XrayBrowser.resultRow(r, described)
+    if not described then
+        return {
+            text = (r.indent and "  " or "") .. r.name,
+            mandatory = r.names_label or r.label,
+            mandatory_dim = true,
+        }
+    end
+    local item, key = r.item, r.category_key
+    local role = ""
+    if type(item) == "table" and key ~= "timeline" and key ~= "argument_development" then
+        role = XrayParser.getItemSecondary(item, key) or ""
+    end
+    return {
+        text = r.name,
+        list_row = {
+            beside = role ~= "" and role or nil,
+            right = type(r.label) == "string" and r.label ~= "" and r.label or nil,
+            -- Worded when the row is drawn: only the page on screen is paid for
+            detail = function()
+                local XrayCard = require("koassistant.xray.xray_card")
+                if r.match_field == "description" then
+                    return XrayCard.matchLine(item, r.name, r.holds)
+                end
+                return XrayCard.listLine(item, r.name)
+            end,
+        },
+    }
+end
+
+--- The heading over a group of rows in a list of entries (a book's results,
+--- the carried entries), built once for every such list. Among names alone
+--- it is the bold row of before. Where a line of description stands under
+--- each name the names are bold, so the heading is set in regular weight low
+--- on the line that opens its group (the list's row engine draws it).
+--- @param text string
+--- @param described boolean XrayBrowser.describedRows(features)
+--- @return table row
+function XrayBrowser.headingRow(text, described)
+    return {
+        text = text,
+        bold = true,
+        separator = true,
+        list_row = described and { heading = true } or nil,
+        callback = function() end,
+    }
+end
+
+--- How a page is shown whose rows carry a second line (item.list_row), nil
+--- for a page of plain rows: one row height for the whole page, and as many
+--- rows as two lines allow (never more than a page of names holds).
+--- @param items table The page's rows
+--- @return table|nil display For navigateForward
+function XrayBrowser:_displayFor(items)
+    local has_lines = false
+    for _idx, item in ipairs(items or {}) do
+        if item.list_row then has_lines = true break end
+    end
+    if not has_lines then return nil end
+    local plain = (self._base_metrics and self._base_metrics.items_per_page)
+        or G_reader_settings:readSetting("items_per_page") or Menu.items_per_page_default or 14
+    return {
+        single_line = true,
+        items_per_page = require("koassistant.ui.list_rows").perPage(self.menu, plain),
+        lines_page = true,
+    }
+end
+
+--- Give the list its own row count back after a page of described rows:
+--- that page holds fewer, taller rows, and the count is that page's alone
+--- (a page that states no display would keep it, and so would the first
+--- page when the browser is rebuilt from it after an edit).
+function XrayBrowser:_plainRows()
+    if not (self.menu and self._lines_page) then return end
+    self._lines_page = nil
+    self.menu.items_per_page = (self._base_metrics or {}).items_per_page
+    if self.menu._recalculateDimen then self.menu:_recalculateDimen() end
+end
+
 --- Whether carried entries are listed inside the categories (#116, B393): the
 --- per-book dial (book, then the group it follows, then global).
 function XrayBrowser:_carriedInCategories()
@@ -1490,6 +1646,24 @@ function XrayBrowser:buildCategoryItems()
                     else
                         self_ref:showCategoryItems(captured_cat)
                     end
+                end,
+            })
+        end
+    end
+
+    -- A story guide before its first chapter's end has nobody in it: the
+    -- page says why instead of standing empty (B840)
+    if #items == 0 then
+        local guide = self:_storyGuide()
+        if guide then
+            -- one line of a list holds no sentence: the row says it short and a
+            -- tap shows the sentence
+            table.insert(items, {
+                text = _("Nothing to show yet (tap to see why)"),
+                callback = function()
+                    UIManager:show(InfoMessage:new{
+                        text = require("koassistant.xray.story_guide_ui").statusLine(guide),
+                    })
                 end,
             })
         end
@@ -1558,8 +1732,11 @@ function XrayBrowser:buildCategoryItems()
     -- pages save as ordinary book chats and were hard to find again — count
     -- the launch-tagged ones and open the book's chat list narrowed to them
     -- (chats saved before the tag existed stay in the full Chat History).
-    -- One sidecar read; main live views only, the browsing home.
-    if not self.scope and not self.metadata.checkpoint
+    -- One sidecar read; live views only, the browsing home: the book's own
+    -- X-Ray and a section X-Ray's (a book that has only section X-Rays had no
+    -- way to its X-Ray chats; the maintainer, 2026-12-05). The chats are the
+    -- book's, whichever X-Ray an entry was opened from.
+    if not self.metadata.checkpoint
             and self.metadata.plugin and self.metadata.book_file then
         local xchat_n = 0
         local ok_list, chats = pcall(function()
@@ -1692,8 +1869,22 @@ function XrayBrowser:_carriedItems(rows, tagged)
     local self_ref = self
     local items = {}
     local src_label = not tagged and self:_carriedSourceLabeler() or nil
+    local described = self:_describedRows()
+    local XrayCard = described and require("koassistant.xray.xray_card")
     for i, r in ipairs(rows) do
         local captured_i, captured, display_i = r.idx, r.stub, i
+        -- With a line of description under each name the role stands beside
+        -- the name, as on this book's own rows, and the row's end keeps where
+        -- the entry comes from (and its kind, on a list of several kinds)
+        local function sourceWord()
+            if tagged then
+                local short_cat = CHAPTER_CATEGORY_SHORT[captured.category]
+                local source = type(captured.source) == "string" and captured.source or ""
+                if short_cat and source ~= "" then return short_cat .. " · " .. source end
+                return short_cat or source
+            end
+            return (src_label(captured))
+        end
         local function rightColumn()
             if tagged then
                 local short_cat = CHAPTER_CATEGORY_SHORT[captured.category]
@@ -1720,14 +1911,8 @@ function XrayBrowser:_carriedItems(rows, tagged)
         -- row, and a long series carries hundreds of rows into one category
         -- (a category page lists them by default). The Menu asks only for
         -- the rows of the page on screen.
-        local fitted
-        table.insert(items, {
+        local row = {
             text = captured.name,
-            mandatory_func = function()
-                if fitted == nil then fitted = rightColumn() end
-                return fitted
-            end,
-            mandatory_dim = true,
             callback = function()
                 -- ◀/▶ walk the DISPLAYED rows (filtered + sorted); the ledger
                 -- index rides along for the edit ops, which address the raw
@@ -1735,7 +1920,24 @@ function XrayBrowser:_carriedItems(rows, tagged)
                 self_ref:showDormantDetail(captured_i, captured,
                     { rows = rows, index = display_i })
             end,
-        })
+        }
+        if described then
+            -- Worded when the row is drawn, as the right column is: only the
+            -- page on screen is paid for
+            row.list_row = {
+                beside = type(captured.role) == "string" and captured.role or nil,
+                right = sourceWord,
+                detail = function() return XrayCard.listLine(captured, captured.name) end,
+            }
+        else
+            local fitted
+            row.mandatory_func = function()
+                if fitted == nil then fitted = rightColumn() end
+                return fitted
+            end
+            row.mandatory_dim = true
+        end
+        table.insert(items, row)
     end
     return items
 end
@@ -1802,7 +2004,7 @@ function XrayBrowser:showCarriedCategory(key, label)
     local title, items = build()
     if not items then return end
     self.location = nil
-    self:navigateForward(title, items)
+    self:navigateForward(title, items, nil, self:_displayFor(items))
     self.page = { gen = self._ledger_gen, rebuild = build }
 end
 
@@ -1841,7 +2043,7 @@ function XrayBrowser:showDormantList(opts)
     -- A carried stub is not a live entity in THIS book, so there is no honest
     -- "→ Group" target from these pages
     self.location = nil
-    self:navigateForward(title, items)
+    self:navigateForward(title, items, nil, self:_displayFor(items))
     self.page = { gen = self._ledger_gen, rebuild = build }
 end
 
@@ -2318,33 +2520,38 @@ function XrayBrowser:showDormantLinkPicker(stub_idx, stub, filter)
         })
     end
     local needle = filter and filter:lower() or nil
+    local described = self:_describedRows()
     for _idx, item in ipairs(cat_items) do
         local name = XrayParser.getItemName(item, cat_key)
         if type(name) == "string" and name ~= ""
             and (not needle or name:lower():find(needle, 1, true)) then
             local captured = name
-            table.insert(items, {
-                text = captured,
-                mandatory = (type(item.aliases) == "table" and item.aliases[1]) or nil,
-                mandatory_dim = true,
-                callback = function()
-                    if self_ref:_commitDormantOp(
-                        function(data)
-                            return XrayParser.wakeStubInto(data, stub_idx, stub.name, cat_key, captured)
-                        end,
-                        T(_("Linked \"%1\" to \"%2\". Its carried history now shows there."),
-                            stub.name, captured)) then
-                        -- Pop the picker; the list underneath re-reads the ledger
-                        self_ref:navigateBack()
-                        self_ref:_refreshDormantPage()
-                    end
-                end,
-            })
+            -- An entry's row as its category lists it, with its first other
+            -- name at the row's end: what tells two entries apart
+            local first_alias = (type(item.aliases) == "table" and item.aliases[1]) or nil
+            local row = XrayBrowser.resultRow({
+                name = captured, item = item, category_key = cat_key,
+                label = type(first_alias) == "string" and first_alias or nil,
+                names_label = first_alias,
+            }, described)
+            row.callback = function()
+                if self_ref:_commitDormantOp(
+                    function(data)
+                        return XrayParser.wakeStubInto(data, stub_idx, stub.name, cat_key, captured)
+                    end,
+                    T(_("Linked \"%1\" to \"%2\". Its carried history now shows there."),
+                        stub.name, captured)) then
+                    -- Pop the picker; the list underneath re-reads the ledger
+                    self_ref:navigateBack()
+                    self_ref:_refreshDormantPage()
+                end
+            end
+            table.insert(items, row)
         end
     end
     self.location = nil
     self:navigateForward(T(_("%1 is which %2 entry?"), stub.name,
-        cat_label or _("existing")), items)
+        cat_label or _("existing")), items, nil, self:_displayFor(items))
 end
 
 --- Land a group jump as close to the reader's previous position as this book
@@ -2445,8 +2652,26 @@ function XrayBrowser:reloadLiveMain(file)
     self.metadata.merged_from = entry.merged_from
     self.metadata.merged_from_books = entry.merged_from_books
     self.metadata.xray_categories = entry.xray_categories
+    -- An imported story guide's view is written anew as its reader goes on
+    -- (B840): this page stays "the live view" by taking that view's own time
+    -- and reach, or _storyGuide would no longer know it for the guide's
+    if ActionCache.isStoryGuide(entry) then
+        self.metadata.timestamp = entry.timestamp
+        self.metadata.progress_decimal = entry.progress_decimal
+        self.metadata.progress = entry.progress_decimal
+            and (math.floor(entry.progress_decimal * 100 + 0.5) .. "%") or nil
+        -- its first page says how far it is shown: the page a reader goes
+        -- back to from an entry must not be the one from before
+        local root = self.nav_stack[1]
+        if root then
+            root.title = self:buildMainTitle()
+            root.items = self:buildCategoryItems()
+        end
+    end
     if #self.nav_stack == 0 then
-        self.menu:switchItemTable(self:buildMainTitle(), self:buildCategoryItems(), -1)
+        local title = self:buildMainTitle()
+        self.current_title = title
+        self.menu:switchItemTable(title, self:buildCategoryItems(), -1)
     end
     return true
 end
@@ -2518,6 +2743,8 @@ function XrayBrowser:navigateForward(title, items, focus_idx, display)
         -- What the page being left is, when it lists carried entries (#116):
         -- { gen, rebuild, location }. The new page sets its own after this.
         page = self.page,
+        -- The page of the list the reader stood on: going back shows it again
+        menu_page = self.menu.page,
         display = {
             single_line = self.menu.single_line,
             multilines_forced = self.menu.multilines_forced,
@@ -2529,10 +2756,16 @@ function XrayBrowser:navigateForward(title, items, focus_idx, display)
             items_per_page = self.menu.items_per_page,
             items_font_size = self.menu.items_font_size,
             items_mandatory_font_size = self.menu.items_mandatory_font_size,
+            lines_page = self._lines_page,
         },
     })
     self.current_title = title
     self.page = nil
+    if not display then
+        -- A page that states no display keeps the look of the page it opens
+        -- from, but never the row count of a page of described rows
+        self:_plainRows()
+    end
     if display then
         -- Protocol: a display-passing level states everything it needs;
         -- unstated fields drop to the Menu class defaults (nil clears the
@@ -2562,6 +2795,7 @@ function XrayBrowser:navigateForward(title, items, focus_idx, display)
         if self.menu._recalculateDimen then
             self.menu:_recalculateDimen()
         end
+        self._lines_page = display.lines_page or nil
     end
 
     -- Add to paths so back arrow becomes enabled via updatePageInfo
@@ -2644,7 +2878,13 @@ function XrayBrowser:navigateBack()
         self.menu.items_per_page = prev.display.items_per_page
         self.menu.items_font_size = prev.display.items_font_size
         self.menu.items_mandatory_font_size = prev.display.items_mandatory_font_size
+        self._lines_page = prev.display.lines_page
     end
+    -- The list comes back on the page it was left on. The number was counted
+    -- in that list's own rows (the display above is restored first), -1 makes
+    -- KOReader's Menu keep it, and its layout clamps a page past the end (a
+    -- carried list rebuilt shorter). With no number the Menu shows page 1.
+    self.menu.page = prev.menu_page or 1
 
     -- Remove from paths so back arrow disables when we reach root
     table.remove(self.menu.paths)
@@ -2669,10 +2909,11 @@ function XrayBrowser:navigateBack()
             prev.page.gen = self._ledger_gen
             self.current_title = title
         end
-        self.menu:switchItemTable(title, items)
+        self.menu:switchItemTable(title, items, -1)
     end
 
-    -- Reopen item detail TextViewer if distribution was entered from one
+    -- Reopen the entry's page when the page being left was opened from one
+    -- (Chapter Appearances, the list of an entry's connections)
     if prev.reopen_detail then
         local d = prev.reopen_detail
         local nav_ctx = d.nav_context
@@ -2711,6 +2952,9 @@ function XrayBrowser:_categoryPage(category)
 
     -- Event-based categories: guarantee minimum mandatory (chapter label) width
     local is_event_category = category.key == "timeline" or category.key == "argument_development"
+    -- A line of description under each name (B906), or the names alone
+    local described = self:_describedRows()
+    local XrayCard = described and require("koassistant.xray.xray_card")
 
     for _idx, item in ipairs(category.items) do
         local name = XrayParser.getItemName(item, category.key)
@@ -2751,29 +2995,10 @@ function XrayBrowser:_categoryPage(category)
             end
         end
 
-        -- Fit mandatory (role / chapter label) beside the name. Round 28: the
-        -- shared measured, UTF-8-safe fitter replaces the byte-counting math
-        -- (which mis-sized every non-latin label and could cut mid-glyph).
-        -- Event categories keep a higher minimum so chapter labels aren't
-        -- squashed to 2-3 chars.
-        if secondary ~= "" then
-            secondary = fitMandatory(name, secondary, {
-                content_width = content_width,
-                text_face = text_face,
-                mandatory_face = mandatory_face,
-                padding = padding,
-                min_chars = is_event_category and 15 or 5,
-                -- Event rows are ABOUT their chapter label — let it take more
-                max_share = is_event_category and 0.5 or nil,
-            })
-        end
-
         local captured_item = item
         local captured_idx = _idx
-        table.insert(items, {
+        local row = {
             text = name,
-            mandatory = secondary,
-            mandatory_dim = true,
             callback = function()
                 self_ref:showItemDetail(captured_item, category.key, name, nil, {
                     items = category.items,
@@ -2782,7 +3007,37 @@ function XrayBrowser:_categoryPage(category)
                     category_label = category.label,
                 })
             end,
-        })
+        }
+        if described then
+            -- The name in bold; a person's or a work's role beside it, an
+            -- event's chapter at the row's end; under them the first sentence
+            -- of the entry's text, worded when the row is drawn
+            row.list_row = {
+                beside = not is_event_category and secondary ~= "" and secondary or nil,
+                right = is_event_category and secondary ~= "" and secondary or nil,
+                detail = function() return XrayCard.listLine(captured_item, name) end,
+            }
+        else
+            -- Fit mandatory (role / chapter label) beside the name. Round 28: the
+            -- shared measured, UTF-8-safe fitter replaces the byte-counting math
+            -- (which mis-sized every non-latin label and could cut mid-glyph).
+            -- Event categories keep a higher minimum so chapter labels aren't
+            -- squashed to 2-3 chars.
+            if secondary ~= "" then
+                secondary = fitMandatory(name, secondary, {
+                    content_width = content_width,
+                    text_face = text_face,
+                    mandatory_face = mandatory_face,
+                    padding = padding,
+                    min_chars = is_event_category and 15 or 5,
+                    -- Event rows are ABOUT their chapter label — let it take more
+                    max_share = is_event_category and 0.5 or nil,
+                })
+            end
+            row.mandatory = secondary
+            row.mandatory_dim = true
+        end
+        table.insert(items, row)
     end
 
     local title = category.label .. " (" .. #category.items .. ")"
@@ -2794,11 +3049,8 @@ function XrayBrowser:_categoryPage(category)
         local carried = (XrayParser.ledgerByCategory(self.xray_data))[category.key]
         if carried and #carried > 0 then
             if #items > 0 then items[#items].separator = true end
-            table.insert(items, {
-                text = carriedSectionTitle(self.metadata.book_file, #carried),
-                bold = true,
-                callback = function() end,
-            })
+            table.insert(items, XrayBrowser.headingRow(
+                carriedSectionTitle(self.metadata.book_file, #carried), described))
             for _idx, row in ipairs(self:_carriedItems(carried)) do
                 table.insert(items, row)
             end
@@ -2820,7 +3072,7 @@ function XrayBrowser:showCategoryItems(category)
     local location = { category_key = category.key, category_label = category.label }
     self.location = location
 
-    self:navigateForward(title, items)
+    self:navigateForward(title, items, nil, self:_displayFor(items))
     -- A page that can list carried entries rebuilds after a carried-list edit
     -- (the entry moved to this book's own rows, or left)
     if self:_carriedView() then
@@ -2839,13 +3091,16 @@ function XrayBrowser:showCategoryItems(category)
 end
 
 --- Every connection of one entity as a paged list (the overflow behind the
---- entity page's button cap). Uses the browser's own nav stack, so back
---- returns to the category the reader came from, and each row opens the target
---- with the full carousel in place.
+--- entity page's button cap). A page of the browser's own nav stack between
+--- the entry and its connections: a row opens its target over the list with
+--- the full carousel in place, that page's back button returns to the list,
+--- and going back from the list reopens the entry it belongs to (as it was
+--- reached: its own way back and its carousel).
 --- @param conn_entries table Resolved, target-deduped connection entries
---- @param source table|nil Back-navigation chain from the entity page
+--- @param owner table|nil The entry these belong to: { item, category_key,
+---   title, source, nav_context } as its page was opened
 --- @param owner_title string Name of the entity these belong to
-function XrayBrowser:_showConnectionList(conn_entries, source, owner_title)
+function XrayBrowser:_showConnectionList(conn_entries, owner, owner_title)
     if not self.menu then return end
     local self_ref = self
     local items = {}
@@ -2860,9 +3115,8 @@ function XrayBrowser:_showConnectionList(conn_entries, source, owner_title)
             text = row_text,
             callback = function()
                 self_ref:showItemDetail(entry.item, entry.category_key,
-                    entry.name, source, {
+                    entry.name, nil, {
                         entries = conn_entries, index = captured_idx,
-                        source = source,
                     })
             end,
             -- Some relationships run to several hundred characters — past what
@@ -2883,6 +3137,16 @@ function XrayBrowser:_showConnectionList(conn_entries, source, owner_title)
         multilines_forced = true,
         items_max_lines = 3,
     })
+    local top = self.nav_stack[#self.nav_stack]
+    if top and owner and owner.item then
+        top.reopen_detail = {
+            item = owner.item,
+            category_key = owner.category_key,
+            title = owner.title,
+            source = owner.source,
+            nav_context = owner.nav_context,
+        }
+    end
 end
 
 --- Show detail view for a single item (overlays as TextViewer)
@@ -3469,9 +3733,25 @@ function XrayBrowser:showItemDetail(item, category_key, title, source, nav_conte
                 viewer = viewer,
                 book_file = self_ref.metadata.book_file,
                 book_title = self_ref.metadata.title,
+                -- the entry this page shows: a chat about words selected here
+                -- is a chat about this entry (its text, built from what the
+                -- X-Ray was built from)
+                window = {
+                    kind = "xray",
+                    text = detail_text,
+                    entry = {
+                        name = XrayParser.getItemName(item, category_key),
+                        category = (nav_context and nav_context.category_label) or category_key,
+                    },
+                    kinds = require("koassistant.request.privacy_gates").stampedList(self_ref.metadata or {}),
+                },
             })
         end,
     }
+    -- The page is the X-Ray's own book's: a KOReader window opened from it (a
+    -- Wikipedia article, a dictionary window, a word held in one of those)
+    -- belongs with it, whatever book is open (ChatGPTViewer.ownerUnder, B829)
+    viewer._koassistant_owner = self_ref.metadata.book_file
     -- highlight_text_selection and HoldPanText gesture fix are handled globally
     -- by patchTextSelectionHandlers() in main.lua
     -- Hook page-turn keys for prev/next navigation when at scroll boundaries,
@@ -3816,6 +4096,8 @@ function XrayBrowser:_illustrate(item, category_key)
             title = T(_("Illustrate \"%1\""), XrayParser.getItemName(item, category_key)),
             writer = true,
             note = true,
+            book = file,
+            ui = ui,
             state = state,
             actions = {
                 { text = _("Illustrate"), callback = function()
@@ -3849,8 +4131,7 @@ function XrayBrowser:_showEntityManagePopup(item, category_key, title, source, n
     -- only for WRITE ops; History is a read view, offered from checkpoint
     -- views too (same walk), sections excluded (main-lineage versions would
     -- mislead about a section entity)
-    local live_main = not self.scope and not self.metadata.checkpoint
-        and self.metadata.book_file
+    local live_main = self:_editableMain()
     local entry_name = XrayParser.getItemName(item, category_key)
     local named = type(entry_name) == "string" and entry_name ~= ""
     -- History through checkpoints (maintainer request 2026-08-17): mechanical
@@ -3882,7 +4163,10 @@ function XrayBrowser:_showEntityManagePopup(item, category_key, title, source, n
             callback = function()
                 UIManager:close(dialog)
                 self_ref:_dismissDetail(viewer)
-                self_ref:_showConnectionList(payload.connections, source, title)
+                self_ref:_showConnectionList(payload.connections, {
+                    item = item, category_key = category_key, title = title,
+                    source = source, nav_context = nav_context,
+                }, title)
             end,
         }})
     end
@@ -4240,6 +4524,7 @@ function XrayBrowser:_unwindToRoot()
     self.nav_stack = {}
     self.location = nil
     self.page = nil
+    self:_plainRows()
     local base_paths = self._level_up and 1 or 0
     while #self.menu.paths > base_paths do table.remove(self.menu.paths) end
     self.menu:switchItemTable(self:buildMainTitle(), self:buildCategoryItems(), -1)
@@ -4712,7 +4997,7 @@ function XrayBrowser:editSearchTerms(item, category_key, item_title, source, nav
     local item_name = XrayParser.getItemName(item, category_key)
     local self_ref = self
     local rec = ActionCache.getUserAliases(self.metadata.book_file)[item_name]
-    local live_main = not self.scope and not self.metadata.checkpoint and self.metadata.book_file
+    local live_main = self:_editableMain()
     -- Search terms belong to the categories matched in the text
     local matchable = not DISTRIBUTION_EXCLUDED[category_key]
     local buttons = {}
@@ -4775,7 +5060,7 @@ end
 function XrayBrowser:_showNameOptions(item, category_key, item_title, source, nav_context, row)
     local item_name = XrayParser.getItemName(item, category_key)
     local self_ref = self
-    local live_main = not self.scope and not self.metadata.checkpoint and self.metadata.book_file
+    local live_main = self:_editableMain()
     local matchable = not DISTRIBUTION_EXCLUDED[category_key]
     local dialog
     local buttons = {}
@@ -5198,56 +5483,34 @@ function XrayBrowser:chatAboutItem(detail_text, entity)
     -- The book is named by the chat's own book line, which follows Book info
     -- (B500); the framing never names it
     local book_name = " of this book"
+    -- How the note ends, one copy with the note of text selected in a window:
+    -- what an X-Ray is (the name alone was read as another product's feature
+    -- and answered about), and that the note is background, never the
+    -- answer's subject (the maintainer's report of 2026-12-05)
+    local WindowChat = require("koassistant.ui.window_chat")
+    local closing = " " .. WindowChat.XRAY_IS .. " " .. WindowChat.NOTE_RULE .. ")"
     local framing
     if self.scope then
         framing = "(Note: The following is " .. subject .. " from a Section X-Ray" .. book_name
             .. ' covering "' .. (self.scope.label or "") .. '" (' .. (self.scope.page_summary or "")
-            .. "). It is AI-generated analysis, not text from the book itself.)"
+            .. ")." .. closing
     elseif not self.metadata.full_document and self.metadata.progress then
-        framing = "(Note: The following is " .. subject .. " from an AI-generated X-Ray" .. book_name
-            .. ", built at " .. self.metadata.progress .. " reading progress."
-            .. " It is analysis, not text from the book itself.)"
+        framing = "(Note: The following is " .. subject .. " from the X-Ray" .. book_name
+            .. ", built at " .. self.metadata.progress .. " reading progress." .. closing
     else
-        framing = "(Note: The following is " .. subject .. " from an AI-generated X-Ray" .. book_name
-            .. ". It is analysis, not text from the book itself.)"
+        framing = "(Note: The following is " .. subject .. " from the X-Ray" .. book_name .. "." .. closing
     end
     config.features._xray_context_prefix = framing
 
     -- The entry's text follows the X-Ray's stamps and the highlights block
-    -- rides along (B395 slices 2 and 5): one question for what is still on
-    -- Ask, for the provider this chat goes to; a Never on a kind the X-Ray
-    -- was built from refuses with the door; the allowance lives on this
-    -- chat's own config, so every send re-judges with it
-    if self.metadata.book_file then
-        local Gates = require("koassistant.request.privacy_gates")
-        local ctx = Gates.context(config.features, config.provider,
-            { path = self.metadata.book_file, ui = self.ui })
-        local kinds, seen, pending = {}, {}, false
-        for _idx, kind in ipairs(Gates.stampedList(self.metadata)) do
-            kinds[#kinds + 1] = { kind = kind, required = true }
-            seen[kind] = true
-            if Gates.resolve(kind, ctx) ~= "allow" then pending = true end
-        end
-        if entity and entity.highlights and not seen.highlights then
-            kinds[#kinds + 1] = { kind = "highlights", required = false }
-            if Gates.resolve("highlights", ctx) ~= "allow" then pending = true end
-        end
-        if pending then
-            local self_ref = self
-            require("koassistant.ui.data_access").withAccess(self.metadata.plugin, nil, {
-                features = config.features, provider = config.provider,
-                path = self.metadata.book_file, ui = self.ui,
-                kinds = kinds, action_name = _("Chat about this"),
-                amounts = { book_text = _("this X-Ray entry, built from the book's text"),
-                    highlights = _("your highlights that mention this entry"),
-                    annotations = _("this X-Ray entry, built with your notes") },
-            }, function()
-                Dialogs.showChatGPTDialog(self_ref.ui, detail_text, config, nil, self_ref.metadata.plugin)
-            end)
-            return
-        end
-    end
-
+    -- rides along (B395 slices 2 and 5). NOTHING is asked here: opening the
+    -- input window sends nothing (B839; the maintainer of the same question
+    -- at Continue Chat, 2026-12-03: "we are being forced to agree to
+    -- something ... just to open a chat"). The kinds recorded above
+    -- (_xray_chat_kinds, and the highlights block) are asked for where the
+    -- entry is sent: the input window's Send and the dispatch of an action
+    -- run from it (DataAccess.xrayChatKinds), for the provider it goes to; a
+    -- Never on a kind the X-Ray was built from refuses there with the door.
     Dialogs.showChatGPTDialog(self.ui, detail_text, config, nil, self.metadata.plugin)
 end
 
@@ -6565,6 +6828,23 @@ function XrayBrowser:_carriedMentionsFromIndex(layout, first, last)
     return results
 end
 
+--- A count of mentions with its scope, as one sentence. A count of one reads "1 mention".
+--- Pure but for the translation.
+--- @param scope string|nil a chapter's title; nil = the whole book
+--- @param boundary number|nil the page the list stops at (the spoiler limit); nil = none
+--- @param n number
+function XrayBrowser.mentionsLine(scope, boundary, n)
+    local one = n == 1
+    if scope and boundary then
+        return T(one and _("%1 (up to p. %2): %3 mention") or _("%1 (up to p. %2): %3 mentions"), scope, boundary, n)
+    elseif scope then
+        return T(one and _("%1: %2 mention") or _("%1: %2 mentions"), scope, n)
+    elseif boundary then
+        return T(one and _("Whole book (up to p. %1): %2 mention") or _("Whole book (up to p. %1): %2 mentions"), boundary, n)
+    end
+    return T(one and _("Whole book: %1 mention") or _("Whole book: %1 mentions"), n)
+end
+
 --- Show all X-Ray items in a specific chapter (given boundaries)
 --- Called from distribution view when tapping a chapter.
 --- Unlike showMentions(), takes arbitrary chapter boundaries
@@ -6640,9 +6920,9 @@ function XrayBrowser:showChapterItemsAt(chapter)
 
         local title
         if chapter.title and chapter.title ~= "" then
-            title = T(_("%1: %2 mentions"), chapter.title, #found)
+            title = XrayBrowser.mentionsLine(chapter.title, nil, #found)
         else
-            title = T(_("Chapter: %1 mentions"), #found)
+            title = T(#found == 1 and _("Chapter: %1 mention") or _("Chapter: %1 mentions"), #found)
         end
 
         self_ref:navigateForward(title, items)
@@ -7365,19 +7645,8 @@ function XrayBrowser:_showChapterMentions(item, category_key, item_title, chapte
 
         -- Scope + count as a header LINE above the entries (round 5: the
         -- menu title truncates — it carries only the entity name now)
-        local scope_line
-        if chapter and boundary then
-            scope_line = T(_("%1 (up to p. %2): %3 mentions"),
-                chapter.title or _("Chapter"), boundary, #mentions)
-        elseif chapter then
-            scope_line = T(_("%1: %2 mentions"),
-                chapter.title or _("Chapter"), #mentions)
-        elseif boundary then
-            scope_line = T(_("Whole book (up to p. %1): %2 mentions"),
-                boundary, #mentions)
-        else
-            scope_line = T(_("Whole book: %1 mentions"), #mentions)
-        end
+        local scope_line = XrayBrowser.mentionsLine(
+            chapter and (chapter.title or _("Chapter")) or nil, boundary, #mentions)
         table.insert(list_items, 1, {
             text = scope_line,
             bold = true,
@@ -7428,15 +7697,10 @@ function XrayBrowser:_showChapterMentions(item, category_key, item_title, chapte
             show(indexMentionRows(doc, pages, dist.set, dist.handles))
         else
             require("ui/trapper"):wrap(function()
-                local Trapper = require("ui/trapper")
-                local info = require("koassistant.ui.waiting").message{ text = _("Collecting the mentions… (tap to cancel)") }
-                UIManager:show(info)
-                UIManager:forceRePaint()
-                local completed, rows = Trapper:dismissableRunInSubprocess(function()
-                    return indexMentionRows(doc, pages, dist.set, dist.handles)
-                end, info)
+                local completed, rows = require("koassistant.ui.waiting").runInSubprocess(
+                    _("Collecting the mentions… (tap to cancel)"),
+                    function() return indexMentionRows(doc, pages, dist.set, dist.handles) end)
                 if not completed then return end
-                UIManager:close(info)
                 show(type(rows) == "table" and rows or {})
             end)
         end
@@ -7846,6 +8110,9 @@ function XrayBrowser:_showCrossXrayResults(query)
         -- Build grouped results view
         local items = {}
         local total_results = 0
+        local described = self_ref:_describedRows()
+        local holds = described and type(query) == "string" and query ~= ""
+            and XrayParser.searchMatcher(query) or nil
         for _idx, group in ipairs(filtered) do
             total_results = total_results + #group.results
 
@@ -7862,12 +8129,7 @@ function XrayBrowser:_showCrossXrayResults(query)
             if group.in_range then
                 header_label = "▸ " .. header_label
             end
-            table.insert(items, {
-                text = header_label,
-                bold = true,
-                separator = true,
-                callback = function() end,
-            })
+            table.insert(items, XrayBrowser.headingRow(header_label, described))
 
             -- Result items
             for _idx2, result in ipairs(group.results) do
@@ -7880,20 +8142,21 @@ function XrayBrowser:_showCrossXrayResults(query)
                 end
                 local captured_group = group
                 local captured_result = result
-                table.insert(items, {
-                    text = "  " .. item_name,
-                    mandatory = match_label,
-                    mandatory_dim = true,
-                    callback = function()
-                        self_ref:_openOtherXrayAtItem(captured_group, captured_result)
-                    end,
-                })
+                local row = XrayBrowser.resultRow({
+                    name = item_name, item = result.item, category_key = result.category_key,
+                    label = match_label, match_field = result.match_field, holds = holds,
+                    indent = true,
+                }, described)
+                row.callback = function()
+                    self_ref:_openOtherXrayAtItem(captured_group, captured_result)
+                end
+                table.insert(items, row)
             end
         end
 
         local title = T(_("Other X-Rays: \"%1\" (%2 across %3)"),
             query, total_results, #filtered)
-        self_ref:navigateForward(title, items)
+        self_ref:navigateForward(title, items, nil, self_ref:_displayFor(items))
     end)
 end
 
@@ -7907,6 +8170,11 @@ function XrayBrowser:_searchResultsPage(query, skip_cross_search)
     local items = {}
     local self_ref = self
     local other_count = self:_countOtherXrays()
+    -- A line of description under each name (B906): for an entry found by
+    -- its text, the sentence that holds the match, by the search's own rule
+    local described = self:_describedRows()
+    local holds = described and type(query) == "string" and query ~= ""
+        and XrayParser.searchMatcher(query) or nil
 
     -- "Add as alias…" (ref #63): the no-hits dialog covers zero-hit
     -- lookups, but a handle worth adding usually DOES substring-hit other
@@ -7962,12 +8230,7 @@ function XrayBrowser:_searchResultsPage(query, skip_cross_search)
         else
             header = _("Main X-Ray")
         end
-        table.insert(items, {
-            text = header,
-            bold = true,
-            separator = true,
-            callback = function() end,
-        })
+        table.insert(items, XrayBrowser.headingRow(header, described))
     end
 
     if #results == 0 then
@@ -7998,16 +8261,16 @@ function XrayBrowser:_searchResultsPage(query, skip_cross_search)
             end
 
             local captured_idx = _idx
-            table.insert(items, {
-                text = nav_entry.name,
-                mandatory = match_label,
-                mandatory_dim = true,
-                callback = function()
-                    self_ref:showItemDetail(nav_entry.item, nav_entry.category_key, nav_entry.name, nil, {
-                        entries = nav_entries, index = captured_idx,
-                    })
-                end,
-            })
+            local row = XrayBrowser.resultRow({
+                name = nav_entry.name, item = nav_entry.item, category_key = nav_entry.category_key,
+                label = match_label, match_field = result.match_field, holds = holds,
+            }, described)
+            row.callback = function()
+                self_ref:showItemDetail(nav_entry.item, nav_entry.category_key, nav_entry.name, nil, {
+                    entries = nav_entries, index = captured_idx,
+                })
+            end
+            table.insert(items, row)
         end
     end
 
@@ -8017,38 +8280,44 @@ function XrayBrowser:_searchResultsPage(query, skip_cross_search)
     -- the main artifact's list — by construction, not by gate.
     local stub_hits = XrayParser.searchLedger(self.xray_data, query)
     if #stub_hits > 0 then
-        table.insert(items, {
-            -- The kind's own wording: only a series has "earlier" books
-            text = dormantListTitle(self.metadata.book_file),
-            bold = true,
-            separator = true,
-            callback = function() end,
-        })
+        -- The kind's own wording: only a series has "earlier" books
+        table.insert(items, XrayBrowser.headingRow(dormantListTitle(self.metadata.book_file), described))
         local dormant_rows = self:_dormantRows()
+        -- With a line of description the row's end names the source as the
+        -- carried lists do ("Book 2" in a series, the title otherwise)
+        local src_label = described and self:_carriedSourceLabeler() or nil
         for _idx, sh in ipairs(stub_hits) do
             local captured = sh
             local alias_tag = captured.match_field == "alias" and ("(" .. _("alias") .. ")") or ""
-            local mand = XrayBrowser.fitSourceTitle(captured.stub.name, captured.source_title,
-                alias_tag ~= "" and (" " .. alias_tag) or nil)
-            if alias_tag ~= "" then
-                mand = mand ~= "" and (mand .. " " .. alias_tag) or alias_tag
+            local label, mand
+            if described then
+                label = (src_label(captured.stub)) or ""
+                if alias_tag ~= "" then
+                    label = label ~= "" and (label .. " " .. alias_tag) or alias_tag
+                end
+            else
+                mand = XrayBrowser.fitSourceTitle(captured.stub.name, captured.source_title,
+                    alias_tag ~= "" and (" " .. alias_tag) or nil)
+                if alias_tag ~= "" then
+                    mand = mand ~= "" and (mand .. " " .. alias_tag) or alias_tag
+                end
             end
-            table.insert(items, {
-                text = captured.stub.name,
-                mandatory = mand,
-                mandatory_dim = true,
-                callback = function()
-                    local display_i
-                    for ri, r in ipairs(dormant_rows) do
-                        if r.idx == captured.stub_idx then
-                            display_i = ri
-                            break
-                        end
+            local row = XrayBrowser.resultRow({
+                name = captured.stub.name, item = captured.stub, category_key = captured.category_key,
+                label = label, names_label = mand, match_field = captured.match_field, holds = holds,
+            }, described)
+            row.callback = function()
+                local display_i
+                for ri, r in ipairs(dormant_rows) do
+                    if r.idx == captured.stub_idx then
+                        display_i = ri
+                        break
                     end
-                    self_ref:showDormantDetail(captured.stub_idx, captured.stub,
-                        display_i and { rows = dormant_rows, index = display_i } or nil)
-                end,
-            })
+                end
+                self_ref:showDormantDetail(captured.stub_idx, captured.stub,
+                    display_i and { rows = dormant_rows, index = display_i } or nil)
+            end
+            table.insert(items, row)
         end
     end
 
@@ -8082,34 +8351,31 @@ function XrayBrowser:_searchResultsPage(query, skip_cross_search)
             table.insert(items, { text = none, dim = true, callback = function() end })
         end
         for _g, g in ipairs(groups) do
-            table.insert(items, {
-                text = g.direction == "later" and T(_("From %1 (later in the series)"), g.title)
-                    or T(_("From %1"), g.title),
-                bold = true,
-                separator = true,
-                callback = function() end,
-            })
+            table.insert(items, XrayBrowser.headingRow(
+                g.direction == "later" and T(_("From %1 (later in the series)"), g.title)
+                    or T(_("From %1"), g.title), described))
             for _r, ghit in ipairs(g.rows) do
                 local captured = ghit
                 local match_label = captured.category_label or ""
                 if captured.match_field == "alias" then
                     match_label = match_label .. " (" .. _("alias") .. ")"
                 end
-                table.insert(items, {
-                    text = "  " .. captured.name,
-                    mandatory = match_label,
-                    mandatory_dim = true,
-                    callback = function()
-                        Dialogs.showPredecessorEntity{
-                            ui = self_ref.metadata.plugin and self_ref.metadata.plugin.ui,
-                            config = self_ref.metadata.configuration,
-                            plugin = self_ref.metadata.plugin,
-                            book_metadata = { title = self_ref.metadata.title },
-                            document_path = sweep_file,
-                            hit = captured,
-                        }
-                    end,
-                })
+                local row = XrayBrowser.resultRow({
+                    name = captured.name, item = captured.item, category_key = captured.category_key,
+                    label = match_label, match_field = captured.match_field, holds = holds,
+                    indent = true,
+                }, described)
+                row.callback = function()
+                    Dialogs.showPredecessorEntity{
+                        ui = self_ref.metadata.plugin and self_ref.metadata.plugin.ui,
+                        config = self_ref.metadata.configuration,
+                        plugin = self_ref.metadata.plugin,
+                        book_metadata = { title = self_ref.metadata.title },
+                        document_path = sweep_file,
+                        hit = captured,
+                    }
+                end
+                table.insert(items, row)
             end
         end
     end
@@ -8167,7 +8433,7 @@ end
 function XrayBrowser:showSearchResults(query, skip_cross_search)
     local self_ref = self
     local title, items = self:_searchResultsPage(query, skip_cross_search)
-    self:navigateForward(title, items)
+    self:navigateForward(title, items, nil, self:_displayFor(items))
     -- The list can hold carried entries: an edit made from one of its rows
     -- (remove, add as an entry, merge into an entry) repaints it in place
     if self:_carriedView() then
@@ -8348,6 +8614,33 @@ function XrayBrowser:showOptions()
             UIManager:close(self_ref.options_dialog)
             self_ref.options_dialog = nil
         end
+    end
+
+    -- An imported story guide's view (B840) has its own few rows, the ones
+    -- the X-Ray button's popup has: no update, rebuild, version, merge or
+    -- delete row is for a guide (no model built it, none may write over it),
+    -- and "About" says whose guide it is where Info would name a model
+    if self:_storyGuide() then
+        local plugin = self.metadata.plugin
+        local file = self.metadata.book_file
+        local rows = require("koassistant.xray.story_guide_ui").rows({
+            plugin = plugin, file = file, pre = closeOptions, align = "left",
+            after_change = function()
+                -- the view changed: this page shows the one before
+                if self_ref.menu then UIManager:close(self_ref.menu) end
+                if plugin and plugin._showLiveXray then plugin:_showLiveXray(file) end
+            end,
+            after_remove = function()
+                if self_ref.menu then UIManager:close(self_ref.menu) end
+            end,
+        })
+        if rows.follow then table.insert(buttons, rows.follow) end
+        -- (a pick in its list brings the guide along, and this page with it:
+        -- reloadLiveMain)
+        if rows.protection then table.insert(buttons, rows.protection) end
+        if rows.about then table.insert(buttons, rows.about) end
+        if rows.remove then table.insert(buttons, rows.remove) end
+        return self:_openOptionsDialog(buttons, closeOptions)
     end
 
     -- A2: the update / instant-install / switch rows come from the SHARED
@@ -8794,6 +9087,14 @@ function XrayBrowser:showOptions()
         }})
     end
 
+    return self:_openOptionsDialog(buttons, closeOptions)
+end
+
+--- The menu's last rows and its dialog, under the title bar's icon: Open Book
+--- for a view of a book that is not open, the way to the settings, then the
+--- rows shown. One copy for an X-Ray's rows and a story guide's.
+function XrayBrowser:_openOptionsDialog(buttons, closeOptions)
+    local self_ref = self
     -- Open Book (when viewing from file browser without the book open)
     if (not self.ui or not self.ui.document) and self.metadata.book_file then
         table.insert(buttons, {{
@@ -8808,6 +9109,8 @@ function XrayBrowser:showOptions()
     if self.options_dialog then
         UIManager:close(self.options_dialog)
     end
+    -- every full page's menu ends with the way to the settings (IconMenu)
+    require("koassistant.ui.icon_menu").withSettings(buttons, self.metadata.plugin, closeOptions)
     self.options_dialog = ButtonDialog:new{
         buttons = buttons,
         shrink_unneeded_width = true,

@@ -39,9 +39,9 @@ koreader
 
 ## 2. Restart KOReader
 
-KOReader loads plugins when it starts, so restart it once. KOAssistant's menu is then the first row of KOReader's Tools menu: **Tools → KOAssistant**. In this wiki, "Settings" means this menu, so **Settings → API Keys & Auth** is the API Keys & Auth row of Tools → KOAssistant.
+KOReader loads plugins when it starts, so restart it once. KOAssistant's menu is then the first row of KOReader's Tools menu: **Tools → KOAssistant**. In this wiki, "Settings" means this menu, so **Settings → API Keys & Auth** is the API Keys & Auth row of Tools → KOAssistant. To find a row by a word of its name, use **Settings → Search Settings**.
 
-The first time you open KOAssistant (its menu, or one of its actions), the [Setup Wizard](Setup-Gestures-and-Panels#setup-wizard) walks you through a provider, privacy, language, the emoji icons, the (KOA) mark on its buttons and the panels' gestures; after an update it checks only what changed.
+The first time you open KOAssistant (its menu, or one of its actions), the [Setup Wizard](Setup-Gestures-and-Panels#setup-wizard) walks you through a provider, privacy, language, the emoji icons, the (KOA) mark on its buttons, text selection in KOReader's windows and the panels' gestures; after an update it checks only what changed.
 
 ## 3. Get an API Key
 
@@ -49,7 +49,7 @@ You need an API key from at least one AI provider, or a ChatGPT account ([Option
 
 | Provider | Cost | Where to get a key |
 |----------|------|--------------------|
-| Gemini | Free tier (Flash models) | [aistudio.google.com](https://aistudio.google.com/) |
+| Gemini | Free tier (Hydrogen and Flash models) | [aistudio.google.com](https://aistudio.google.com/) |
 | Groq | Free tier | [console.groq.com](https://console.groq.com/) |
 | Ollama | Free, runs on your own computer | [ollama.com](https://ollama.com/) |
 | Anthropic | Pay per use | [console.anthropic.com](https://console.anthropic.com/) |
@@ -58,7 +58,7 @@ You need an API key from at least one AI provider, or a ChatGPT account ([Option
 
 KOAssistant has 33 built-in providers; [Providers and Models](Providers-and-Models) lists them all with links to get keys.
 
-**Free options in brief:** Groq and Gemini need no card, Ollama needs no key at all, and a free ChatGPT account works through OpenAI Subscription (device login, experimental). Mistral, OpenRouter, Z.AI and NVIDIA have free allowances too; free tiers change often, and [Providers and Models](Providers-and-Models) has the current limits.
+**Free options in brief:** Groq and Gemini need no card, Ollama needs no key at all, and a free ChatGPT account works through OpenAI Subscription (device login, experimental). OpenRouter, Z.AI and NVIDIA have free allowances too; free tiers change often, and [Providers and Models](Providers-and-Models) has the current limits.
 
 **Already paying?** A ChatGPT plan works here instead of API credits ([Option C](#option-c-openai-subscription-device-login)). A Claude Max or Team plan includes monthly Claude API credits that work here; [Providers and Models](Providers-and-Models) says how to claim them.
 
@@ -73,6 +73,9 @@ There are three ways. Use whichever suits you.
 3. Saved keys are shown masked: only their first and last few characters.
 
 Your first key also selects its provider, so it is ready to use.
+
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/api-keys-menu.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/api-keys-menu.png" width="360" alt="API Keys & Auth: Anthropic with a key typed in the plugin, DeepSeek with one from apikeys.lua"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 ### Option B: In apikeys.lua
 
@@ -110,7 +113,10 @@ KOAssistant stores the login's access and refresh tokens in its settings and nev
 
 ## 5. Try It Out
 
-Open a book, select a passage (long-press and drag), and in the highlight menu tap a KOAssistant action such as **Explain (KOA)** or **Translate (KOA)**. "(KOA)" marks KOAssistant's buttons next to KOReader's own.
+Open a book, select a passage (long-press and drag), and in the highlight menu tap a KOAssistant action such as **Explain** or **Translate (KOA)**. "(KOA)" marks a KOAssistant button whose name one of KOReader's own buttons has too, such as Translate.
+
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/first-action-highlight-menu.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/first-action-highlight-menu.png" width="360" alt="A passage selected, and the highlight menu with KOAssistant's actions; Translate and Dictionary marked (KOA)"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 That's it: you're up and running. To check a key without opening a book, **Settings → Advanced → Test Connection** sends a short test message to the provider in use.
 

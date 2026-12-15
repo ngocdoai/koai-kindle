@@ -380,7 +380,16 @@ local function liveSpoilerLine(cfg, ui)
         features._spoiler_scope_consent = nil
         return nil
     end
-    local book_file = features.book_metadata and features.book_metadata.file
+    -- A highlight-shaped request that names its own book, or none (B829:
+    -- words selected in a window of another book than the open one, or of a
+    -- general chat): that book's protection and saved place, never the open
+    -- book's, and no line at all for a request of no book (B874: a quick
+    -- action on another book's chat told the model "the reader is at 12% of
+    -- this book" with the open book's place).
+    local named = features._xray_entry_book
+    if named == false then return nil end
+    local book_file = (type(named) == "string" and named ~= "" and named)
+        or (features.book_metadata and features.book_metadata.file)
     local book_open = ui and ui.document
         and (not book_file or ui.document.file == book_file) or false
     local ds
@@ -457,6 +466,27 @@ function BookToolRunner.decorateSpoilerMessages(messages, line, in_prompt)
     local out = {}
     for i, m in ipairs(messages) do out[i] = m end
     table.insert(out, { role = "user", content = line, is_context = true })
+    return out
+end
+
+-- The line that names the answer language (B891: SystemPrompts.answerLanguageLine,
+-- set on the request's config by handlePredefinedPrompt) as the request's LAST
+-- message, where it was measured: a small model takes an answer's language
+-- from the end of the request. The FIRST request alone: once the chat holds
+-- an answer, what the reader writes decides the language of the next one, so
+-- no reply carries it, whatever config it rides. On a COPY, as the spoiler
+-- line: the chat's own messages, its save and its exports never hold it.
+function BookToolRunner.decorateLanguageLine(messages, line)
+    if type(line) ~= "string" or line == "" or type(messages) ~= "table" then return messages end
+    local has_user = false
+    for _i, m in ipairs(messages) do
+        if m.role == "assistant" then return messages end
+        if m.role == "user" then has_user = true end
+    end
+    if not has_user then return messages end
+    local out = {}
+    for i, m in ipairs(messages) do out[i] = m end
+    out[#out + 1] = { role = "user", content = line, is_context = true }
     return out
 end
 
@@ -964,6 +994,9 @@ function BookToolRunner.queryWith(query_fn, messages, cfg, callback, plugin, ui)
         require("koassistant.request.message_history").wireMessages(messages),
         liveSpoilerLine(cfg, ui),
         cfg and cfg.features and cfg.features._spoiler_in_prompt)
+    -- the answer language last of all (B891): an action's first request alone
+    send_messages = BookToolRunner.decorateLanguageLine(send_messages,
+        cfg and cfg.features and cfg.features._answer_language_line)
     if BookToolRunner.shouldUse(cfg, ui) then
         return BookToolRunner.run({
             query_fn = query_fn,

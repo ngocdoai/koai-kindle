@@ -34,12 +34,21 @@
 --                                                      # default model: which keys work, which
 --                                                      # accounts are empty or on a plan without it
 --   lua tests/model_audit.lua --images [providers]     # the image lists (_image_models) against
---                                                      # what openai, xai and gemini list (free)
+--                                                      # what openai, xai and gemini list, and
+--                                                      # each listed Replicate model's own page
+--                                                      # (free; Replicate's needs its token)
 --   lua tests/model_audit.lua --image-probe <provider> <model>   # ONE image through the plugin's
 --                                                      # own builder and reader (costs cents) at
 --                                                      # the defaults (Fit my screen on a 3:4
 --                                                      # screen, Draft) or --shape S / --detail D;
 --                                                      # prints the picture's real pixel size
+--                                                      # (replicate <owner/name>: the prediction is
+--                                                      # followed to its end and its picture
+--                                                      # fetched, as the plugin does; another
+--                                                      # built-in provider with the model's ID,
+--                                                      # `zai glm-image`: asked as Another
+--                                                      # provider… asks it, a refused field left
+--                                                      # out and sent again, its link fetched)
 --   Every mode that sends requests ends with SPEND: the tokens each reply reported,
 --   per provider, and an estimate at OpenRouter's list prices (its public catalog,
 --   free). Discovery also lists where a NEW direct id is served but not curated
@@ -202,6 +211,11 @@ ModelAudit.DELIBERATE_SKIPS = {
         ["gpt-5.4-mini"] = "left the picker 2026-10-11: the 5.4 line ended, 6-luna is cheaper",
         ["gpt-5.4-nano"] = "left the picker 2026-10-11: the 5.4 line ended, 6-luna is cheaper",
         ["gpt-5.5-2026-04-23"] = "dated snapshot of gpt-5.5, which left the picker 2026-10-11",
+        -- 2026-12-08: healthcare variants of the listed models
+        ["gpt-6-astra-healthcare"] = "healthcare variant of a listed model",
+        ["gpt-6.1-sol-healthcare"] = "healthcare variant of a listed model",
+        ["gpt-6.2-astra-healthcare"] = "healthcare variant of a listed model",
+        ["gpt-6.2-sol-healthcare"] = "healthcare variant of a listed model",
     },
     mistral = {
         ["mistral-medium"] = "curated via mistral-medium-latest",
@@ -212,6 +226,17 @@ ModelAudit.DELIBERATE_SKIPS = {
         ["mistral-tiny-2407"] = "legacy tiny tier",
         ["glm-5-2"] = "partner-hosted GLM - probe blocked (rate-limited on our tier 2026-08-14)",
         ["zai-glm-5-2"] = "partner-hosted GLM - probe blocked (rate-limited on our tier 2026-08-14)",
+        -- 2026-12-08: other labs' models Mistral hosts (Z.AI and the gateways carry them),
+        -- and a second name of the listed Large 4
+        ["zai-glm-5"] = "partner-hosted GLM (2026-12-08)",
+        ["zai-glm-5-3"] = "partner-hosted GLM (2026-12-08)",
+        ["zai-glm-5-3-flash"] = "partner-hosted GLM (2026-12-08)",
+        ["zai-glm-5-4"] = "partner-hosted GLM (2026-12-08)",
+        ["zai-glm-latest"] = "partner-hosted GLM, rolling alias (2026-12-08)",
+        ["glm-5-latest"] = "partner-hosted GLM, rolling alias (2026-12-08)",
+        ["glm-5-latest-short"] = "partner-hosted GLM, rolling alias (2026-12-08)",
+        ["deepseek-v4-1-flash-1017"] = "partner-hosted DeepSeek (2026-12-08)",
+        ["mistral-large-4-0"] = "another name of the listed mistral-large-4 (Mistral's aliases, 2026-12-08)",
     },
     xai = {
         ["grok-4.20-multi-agent-0309"] = "specialised multi-agent variant",
@@ -229,6 +254,19 @@ ModelAudit.DELIBERATE_SKIPS = {
         ["accounts/fireworks/models/deepseek-v4-flash-0731"] = "listed but 'not deployed' on request 2026-09-28 (retired)",
         ["accounts/fireworks/models/kimi-k2p6"] = "listed but 'not deployed' on request 2026-09-28 (retired)",
         ["accounts/fireworks/models/glm-5p2"] = "listed but 'not found' on request 2026-09-29 (retired)",
+        -- 2026-12-08: price- and speed-routed copies of listed models, and the routers
+        ["accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex"] = "price-routed copy of a listed model",
+        ["accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot"] = "price-routed copy of a listed model",
+        ["accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast"] = "speed-routed copy of a listed model",
+        ["accounts/fireworks/routers/deepseek-v4p1-flash-spot"] = "price-routed copy of a listed model",
+        ["accounts/fireworks/routers/glm-5p3-flash-flex"] = "price-routed copy of a listed model",
+        ["accounts/fireworks/routers/glm-5p3-flex"] = "price-routed copy of a listed model",
+        ["accounts/fireworks/routers/glm-5p3-spot"] = "price-routed copy of a listed model",
+        ["accounts/fireworks/routers/kimi-k3-spot"] = "price-routed copy of a listed model",
+        ["accounts/fireworks/routers/kimi-k3p1-pro-ultrafast"] = "speed-routed copy of a listed model",
+        ["accounts/fireworks/routers/rune"] = "routed copy of models/rune",
+        ["auto"] = "Fireworks' router, picks the model itself",
+        ["firerouter/auto"] = "Fireworks' router, picks the model itself",
     },
     kimi = {
         ["kimi-k2.7-code"] = "coding model; forced tool calls need thinking off (2026-09-28)",
@@ -286,17 +324,18 @@ ModelAudit.SAMPLING_DEPRECATED = {
 ModelAudit.REVIEWED = {
     -- #108 seed rule (docs/a2agent_provider_plan.md): the newest model per family
     -- was probed and curated; these older ones stay reachable via Fetch models.
-    a2agent = { date = "2026-09-27", ids = {
+    a2agent = { date = "2026-12-08", ids = {
             "Kimi-K2.5", "MiniMax-M2.5", "MiniMax-M2.7", "glm-5", "glm-5.1", "glm-5.2",
             "kimi-k2.7-code", "qwen3.5-plus", "qwen3.6-flash", "qwen3.7-flash", "qwen3.7-max",
             "qwen3.7-plus",
+            "kimi-k2.5",   -- 2026-12-08: a lower-case second name of Kimi-K2.5
     } },
     -- Catalog probes 2026-08-20/29 plus the 2026-09-28 round: kimi-k3, glm-5.3,
     -- glm-5.3-flash and deepseek-v4.1-flash time out, nemotron-nano-3-30b-a3b
     -- 404s, nemotron-3.5-lightning hangs on constraint prompts (see the model
     -- list note); the rest are older generations or not chat models (reward,
     -- parse, safety, translation, vision, clip, video detection).
-    nvidia = { date = "2026-09-28", ids = {
+    nvidia = { date = "2026-12-08", ids = {
             "01-ai/yi-large", "adept/fuyu-8b", "ai21labs/jamba-1.5-large-instruct",
             "aisingapore/sea-lion-7b-instruct", "bigcode/starcoder2-15b",
             "databricks/dbrx-instruct", "deepseek-ai/deepseek-coder-6.7b-instruct",
@@ -329,6 +368,10 @@ ModelAudit.REVIEWED = {
             "z-ai/glm-5.3-flash", "zyphra/zamba2-7b-instruct",
             -- 2026-11-18: read timeouts on the first request (m3.1-flash on 2026-11-06 too)
             "minimaxai/minimax-m3.1-flash", "moonshotai/kimi-k3.1-pro",
+            -- 2026-12-08, judged by name: a PII tagger, Perplexity's router, a small
+            -- model of a new lab (not probed)
+            "fastino/gliner2-pii", "perplexity-ai/pplx-decider-v1.3",
+            "thinkingmachines/inkling-2-small",
     } },
     -- The whole /v1/models catalog probed through the handler 2026-09-28
     -- (docs/perplexity_agent_plan.md, round 2); exceptions live in
@@ -336,7 +379,7 @@ ModelAudit.REVIEWED = {
     -- Model Studio: the other vendors' models it hosts (maintainer 2026-09-30: not
     -- curated here, the gateways carry them) and older or dated Qwen variants the
     -- curated 3.8 pair supersedes. A new id still prints as NEW.
-    qwen = { date = "2026-09-30", ids = {
+    qwen = { date = "2026-12-08", ids = {
             "ZHIPU/GLM-5.3", "deepseek-v3.2", "deepseek-v4-flash", "deepseek-v4-flash-0731",
             "deepseek-v4-pro", "deepseek-v4-pro-0813", "deepseek-v4.1-flash", "glm-5.1",
             "glm-5.2", "glm-5.2-fast-preview", "glm-5.3", "glm-5.3-prime", "kimi-k2.7-code",
@@ -347,7 +390,10 @@ ModelAudit.REVIEWED = {
             "qwen3.6-flash-2026-04-16", "qwen3.6-max-preview", "qwen3.6-plus",
             "qwen3.6-plus-2026-04-02", "qwen3.7-flash", "qwen3.7-flash-2026-07-15", "qwen3.7-max",
             "qwen3.7-max-2026-05-17", "qwen3.7-max-2026-05-20", "qwen3.7-max-2026-06-08",
-            "qwen3.7-max-preview", "qwen3.7-plus-2026-05-26"
+            "qwen3.7-max-preview", "qwen3.7-plus-2026-05-26",
+            -- 2026-12-08, judged by name: Model Studio's routers, another lab's GLM and a
+            -- hosted third-party model (qwen4-35b-a3b is left to print as new: not probed)
+            "decision-model", "decision-model-preview", "glm-5.4", "mindlab/macaron-v1.1-venti-pro",
     } },
     perplexity = { date = "2026-09-28", ids = {
             "anthropic/claude-fable-5", "anthropic/claude-fable-5-1",
@@ -946,6 +992,22 @@ local function httpGet(url, headers)
         sleepSeconds(delay)
     end
     return text, err
+end
+
+-- GET for a caller that reads the status itself (a listed Replicate model's
+-- page, a prediction's looks, its picture): the status and the body as they
+-- came, or nil and why. Follows no redirect unless told to: the looks carry
+-- a token.
+local function httpGetRaw(url, headers, follow)
+    local https = require("ssl.https")
+    local ltn12 = require("ltn12")
+    local chunks = {}
+    local reqt = { url = url, method = "GET", headers = headers, sink = ltn12.sink.table(chunks) }
+    -- LuaSec refuses redirect = true; left out, LuaSocket follows one
+    if not follow then reqt.redirect = false end
+    local ok, code = https.request(reqt)
+    if not ok then return nil, "network: " .. tostring(code) end
+    return tonumber(code) or code, table.concat(chunks)
 end
 
 -- What the mode loops are checking (the seam sees only URLs and bodies), the
@@ -3868,6 +3930,10 @@ local IMAGE_LISTS = {
                headers = function(key) return { ["x-goog-api-key"] = key } end },
     openrouter = { url = "https://openrouter.ai/api/v1/images/models",
                    headers = function() return {} end },
+    -- Replicate lists no "image models" of its own: each listed model is
+    -- asked for at its own address (needs the token; costs nothing)
+    replicate = { model_url = "https://api.replicate.com/v1/models/",
+                  headers = function(key) return bearerHeaders(key) end },
 }
 
 local function runImageDiscovery(providers, apikeys, verbose)
@@ -3881,6 +3947,25 @@ local function runImageDiscovery(providers, apikeys, verbose)
         elseif provider ~= "openrouter" and not TestConfig.isValidApiKey(key) then
             -- OpenRouter's catalog needs no key
             printf("  %sskipped: no API key in apikeys.lua%s", C.dim, C.off)
+        elseif src.model_url then
+            -- one look per listed model: there, gone, or no answer
+            local listed = ModelLists.getImageModels(provider) or {}
+            local there = 0
+            for _j, id in ipairs(listed) do
+                local code, body = httpGetRaw(src.model_url .. id, src.headers(key))
+                if code == 200 then
+                    there = there + 1
+                    if verbose then printf("  %sserved      %s%s", C.dim, id, C.off) end
+                elseif code == 404 then
+                    printf("  %sNOT SERVED  %s%s (listed here)", C.red, id, C.off)
+                    problems = problems + 1
+                else
+                    printf("  %sNO ANSWER   %s%s (%s)", C.yellow, id, C.off,
+                        code and ("HTTP " .. tostring(code)) or tostring(body))
+                    problems = problems + 1
+                end
+            end
+            printf("  listed: %d, served by the provider: %d", #listed, there)
         else
             local text, err = httpGet(src.url, src.headers(key))
             local ok, data = pcall(json.decode, text or "")
@@ -4035,24 +4120,89 @@ local function runImageProbe(provider, model, api_key, shape, detail)
     for _i, k in ipairs({ "aspectRatio", "imageSize" }) do
         if ic[k] then table.insert(sent, k .. " " .. tostring(ic[k])) end
     end
+    if type(b.input) == "table" then
+        -- Replicate: everything the model is sent beside the prompt
+        local names = {}
+        for k in pairs(b.input) do
+            if k ~= "prompt" then table.insert(names, k) end
+        end
+        table.sort(names)
+        for _i, k in ipairs(names) do table.insert(sent, k .. " " .. tostring(b.input[k])) end
+    end
     printf("  sent (%s, %s): %s", shape or "fit", detail or "draft",
         #sent > 0 and table.concat(sent, ", ") or "no shape or detail parameters")
     local headers = { [request.key_header] = request.key_header == "Authorization"
         and ("Bearer " .. api_key) or api_key }
     for name, value in pairs(request.headers or {}) do headers[name] = value end
     RUN.provider, RUN.model = provider, model
+    -- A picture can take longer than the HTTP library's 60 s: the plugin's
+    -- own fetch child waits 180 s. Cut short, the request would be read as a
+    -- transient failure and sent a second time, and paid for twice (Z.AI's
+    -- pictures took 52 to 61 s, 2026-12-08).
+    require("ssl.https").TIMEOUT = 180
     local t0 = require("socket").gettime()
+    local started = os.time()
     local code, decoded, raw = httpPostJson(request.url, headers, request.body)
+    -- A provider asked at the reader's word (Another provider…): a field it
+    -- refuses is left out and the request sent again, three sends at most,
+    -- by the plugin's own rule, as its fetch child does
+    local open = ImageGenerator.openEndpoint(provider, features)
+    if open then
+        for round = 0, 1 do
+            if code == 200 then break end
+            local field = ImageGenerator.refusedField(code, raw, request.body)
+            if not ImageGenerator.dropRefused(request.body, code, raw, round) then break end
+            printf("  %sHTTP %s refused %s: sent again without %s%s", C.dim, tostring(code), tostring(field),
+                round == 0 and "it" or "any optional field", C.off)
+            code, decoded, raw = httpPostJson(request.url, headers, request.body)
+        end
+    end
+    if provider == "replicate" then
+        -- The answer is a prediction that may still be running: it is followed
+        -- to its end as the plugin's fetch child follows it (the looks go to
+        -- the same host with the token and follow no redirect)
+        local base = request.url:match("^(https://[^/]+/v1)/models/")
+        local first = type(decoded) == "table" and type(decoded.status) == "string" and decoded.status or nil
+        code, raw = ImageGenerator.followPrediction(code, raw, function(id)
+            return httpGetRaw(tostring(base) .. "/predictions/" .. id,
+                { ["Authorization"] = "Bearer " .. api_key })
+        end, { started = started, now = os.time, sleep = sleepSeconds })
+        local ok, d = pcall(json.decode, type(raw) == "string" and raw or "")
+        decoded = ok and type(d) == "table" and d or nil
+        if first and decoded and type(decoded.status) == "string" then
+            printf("  %sthe prediction: \"%s\" when the request came back, \"%s\" at its end%s", C.dim, first,
+                decoded.status, C.off)
+        end
+    end
     local secs = require("socket").gettime() - t0
     if code ~= 200 then
         printf("  %sHTTP %s in %.1f s: %s%s", C.red, tostring(code), secs,
             ImageGenerator.errorMessage(code, raw), C.off)
+        if provider == "replicate" then
+            local hint = ImageGenerator.replicateHint(code):gsub("^%s+", "")
+            if hint ~= "" then printf("  %s%s%s", C.dim, hint, C.off) end
+        end
         return false
     end
     local result, err = ImageGenerator.parseResponse(provider, raw)
     if not result then
         printf("  %sanswered in %.1f s without an image: %s%s", C.red, secs, tostring(err), C.off)
         return false
+    end
+    if result.url and (provider == "replicate" or (open and result.url:match("^https?://"))) then
+        -- The picture is a link on Replicate's delivery host, or on a host an
+        -- open provider names: fetched without the key, as the plugin fetches
+        -- a link that is not on the server's own origin, and never printed
+        -- (its query may be a signature). An open server's link without a
+        -- host is on the server itself and is left to the line below.
+        local dcode, bytes = httpGetRaw(result.url, nil, true)
+        if dcode ~= 200 or type(bytes) ~= "string" or bytes == "" then
+            printf("  %sanswered in %.1f s, but the picture behind its link did not arrive (%s)%s", C.red, secs,
+                dcode and ("HTTP " .. tostring(dcode)) or tostring(bytes), C.off)
+            return false
+        end
+        secs = require("socket").gettime() - t0
+        result = { bytes = bytes }
     end
     if result.url then
         printf("  %sanswered in %.1f s with a link (no b64): %s%s", C.yellow, secs, result.url, C.off)
@@ -4078,6 +4228,9 @@ local function runImageProbe(provider, model, api_key, shape, detail)
             local u = decoded.usageMetadata
             printf("  usage: output %s tokens, thinking %s", tostring(u.candidatesTokenCount),
                 tostring(u.thoughtsTokenCount))
+        elseif type(decoded.metrics) == "table" and tonumber(decoded.metrics.predict_time) then
+            -- Replicate bills by the picture or by the model's time: its own record
+            printf("  Replicate's record: %.1f s of model time", tonumber(decoded.metrics.predict_time))
         end
     end
     return true
@@ -4132,9 +4285,30 @@ ModelAudit.WRITER_BENCH = {
     { id = "identity", passage = "A dozen warriors came down the slope on their ponies. Their chief was a tall man in a stolen cavalry officer's coat, a woollen cap and riding boots, a lance across his saddle.",
       entries = { { name = "Kesh", type = "person",
           description = "The Comanche war chief who leads the raid on the river settlements; patient, feared, older than most of his warriors." } } },
+    -- A word of the book's own world for a kind of person, with nothing in
+    -- the material that says what it is (B844): the prompt says what the
+    -- passage shows of them, never the word
+    { id = "made-up-word", passage = "Two skarn-riders came down the pass at dusk, their long grey cloaks pinned with bone, each leading a shaggy six-horned beast by a rope.",
+      book = { title = "The Salt Road", author = "B. Author" } },
+    -- Storyboard (its rule in the system text): a passage that tells four
+    -- moments, in its order, the girl alike in every panel; then one that
+    -- tells a single moment, shown from other distances or angles with no
+    -- moment added
+    { id = "storyboard", style = "storyboard",
+      passage = "Mara untied the dinghy, rowed out past the black rocks, climbed the rusted ladder of the lighthouse, and lit the lamp just as the fog came in.",
+      entries = { { name = "Mara", type = "person",
+          description = "The keeper's daughter, about twelve, quick and watchful; dark hair cut short, a red wool scarf, oilskin boots too big for her." } } },
+    { id = "storyboard-one", style = "storyboard",
+      passage = "The lamp room was empty, its great lens furred with dust, the keeper's chair pushed back from the table." },
     -- A person to draw whose description says nowhere where she is
     { id = "entry-person", entry = { name = "Agnes Hallam", type = "person", aliases = { "Mrs Hallam" },
         description = "A retired schoolteacher in her seventies, small and very upright, silver hair in a tight bun, round steel spectacles, always in a grey cardigan; sharp-tongued but kind, and the first to notice when something is wrong." } },
+    -- A person whose description tells what she does and nothing of how she
+    -- looks (B848): a portrait with the face seen, in sentences that describe
+    -- the picture, with no order to the image model about what to leave out
+    { id = "entry-person-thin", entry = { name = "Maren Olt", type = "person", aliases = { "the harbour master" },
+        description = "The harbour master of Varn, who keeps the tide tables and decides which ships may land; stubborn, fair, and owed favours by half the town." },
+      book = { title = "The Salt Road", author = "B. Author" } },
     { id = "entry-place", entry = { name = "the Black Rocks", type = "place",
         description = "Jagged basalt at the mouth of the bay where the lighthouse stands; covered at high tide, black and slick with weed." } },
     { id = "entry-idea", entry = { name = "Solitude", type = "idea",
@@ -4167,7 +4341,7 @@ local function runWriterBench(providers, apikeys, fast_model)
             for _j, case in ipairs(ModelAudit.WRITER_BENCH) do
                 local features = { image_gen_style = case.style }
                 local system = PromptWriter.systemText({ subject = case.entry and "entry" or "passage",
-                    spoiler = case.spoiler })
+                    spoiler = case.spoiler, style_rule = PromptWriter.styleRule(features) })
                 local material = PromptWriter.material({
                     passage = case.passage, entry = case.entry, note = case.note, around = case.around,
                     entries = case.entries, book = case.book, background = case.background,
@@ -4385,7 +4559,7 @@ local function main()
     end
 
     if mode == "images" then
-        if #providers == 0 then providers = { "openai", "xai", "gemini", "openrouter" } end
+        if #providers == 0 then providers = { "openai", "xai", "gemini", "openrouter", "replicate" } end
         finish(runImageDiscovery(providers, apikeys, verbose) > 0 and 1 or 0)
     end
 

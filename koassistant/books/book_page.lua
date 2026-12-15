@@ -362,6 +362,96 @@ local function exportAllArtifacts(ctx)
     })
 end
 
+--- The book's saved answers as a file for Anki (koassistant/chat/anki_export.lua):
+--- written whole at every export into the export folder's "anki" folder (the
+--- folder asked for when the export setting says Ask every time), then a
+--- notice with the file's place, or with why there is none.
+--- With `ctx.all_books` (Settings → Saved Answers & Anki → Export All Books'
+--- Saved Answers for Anki; B788) it is ONE file for every book KOReader's
+--- history knows and that is still on this device, the same way.
+-- @param ctx table { plugin, ui, file, title } (the page's own context), or { plugin, ui, all_books = true }
+function BookPage.exportForAnki(ctx)
+    local AnkiExport = require("koassistant.chat.anki_export")
+    local Export = require("koassistant.chat.export")
+    local InfoMessage = require("ui/widget/infomessage")
+    local features = ctx.plugin.settings and ctx.plugin.settings.data
+        and ctx.plugin.settings.data.features or {}
+    -- every book of KOReader's history that is still here, the last read first
+    local function historyBooks()
+        local ReadHistory = require("readhistory")
+        ReadHistory:reload()
+        local books = {}
+        for _idx, entry in ipairs(ReadHistory.hist) do
+            if entry.file and not entry.dim then books[#books + 1] = { file = entry.file } end
+        end
+        return books
+    end
+    -- a book's title as its Book Hub shows it
+    local function titleOf(file)
+        local ui = ctx.ui
+        if ui and ui.document and ui.document.file == file and ui.doc_props then
+            local shown = ui.doc_props.display_title or ui.doc_props.title
+            if shown and shown ~= "" then return shown end
+        end
+        local SafeDocSettings = require("koassistant.storage.doc_settings")
+        local ok, ds = pcall(SafeDocSettings.resolve, file, ui)
+        local props = ok and ds and SafeDocSettings.effectiveProps(ds:readSetting("doc_props"), file, ui, { no_open = true }) or {}
+        local title = props.display_title or props.title
+        if not title or title == "" then title = file:match("([^/]+)$") or file end
+        return title
+    end
+    local function write(dir)
+        local done, why
+        if ctx.all_books then
+            done, why = AnkiExport.forAllBooks({
+                books = historyBooks(), title_of = titleOf, ui = ctx.ui, features = features, dir = dir,
+            })
+        else
+            done, why = AnkiExport.forBook({
+                file = ctx.file, ui = ctx.ui, features = features, title = ctx.title, dir = dir,
+            })
+        end
+        if done and ctx.all_books then
+            UIManager:show(InfoMessage:new{
+                text = T(_("Saved answers exported for Anki: %1 (books: %2)\n\n%3\n\nIn Anki, use File > Import. Each card carries its book as a tag."),
+                    done.count, done.books, done.path),
+            })
+        elseif done then
+            UIManager:show(InfoMessage:new{
+                text = T(_("Saved answers exported for Anki: %1\n\n%2\n\nIn Anki, use File > Import."),
+                    done.count, done.path),
+            })
+        elseif why == "none" and ctx.all_books then
+            UIManager:show(InfoMessage:new{
+                text = _("No book has saved answers to export.\n\nAn answer is exported when it was saved as a highlight's note by an action ticked under Settings → Saved Answers & Anki → Answers Exported for Anki."),
+            })
+        elseif why == "none" then
+            UIManager:show(InfoMessage:new{
+                text = _("This book has no saved answers to export.\n\nAn answer is exported when it was saved as a highlight's note by an action ticked under Settings → Saved Answers & Anki → Answers Exported for Anki."),
+            })
+        else
+            UIManager:show(InfoMessage:new{
+                text = T(_("The file for Anki could not be written:\n%1"), tostring(why)),
+            })
+        end
+    end
+    local dir, err = Export.getDirectory(features, ctx.file, "anki")
+    if dir then return write(dir) end
+    if err then
+        UIManager:show(InfoMessage:new{ text = T(_("The file for Anki could not be written:\n%1"), err) })
+        return
+    end
+    -- Save Location: Ask every time
+    UIManager:show(require("ui/widget/pathchooser"):new{
+        title = _("Select export folder"),
+        path = require("datastorage"):getDataDir(),
+        show_hidden = false,
+        select_directory = true,
+        select_file = false,
+        onConfirm = write,
+    })
+end
+
 --- Delete-all confirm (A4 hamburger). ActionCache.clearAll takes the X-Ray's
 --- checkpoint ring and version ladder with it by construction; chats,
 --- notebook, pinned items and generated images live in other stores.
@@ -389,54 +479,45 @@ end
 
 --- Title-bar hamburger (A4): book-level operations — the X-Ray browser's
 --- title_bar_left_icon idiom; the page was the only full-screen KOA surface
---- without one
+--- without one. The rows hang from the icon, as every page's do, and end
+--- with the way to the settings (IconMenu).
 local function showHamburger(ctx)
-    local ButtonDialog = require("ui/widget/buttondialog")
     local InfoMessage = require("ui/widget/infomessage")
-    local dialog
-    dialog = ButtonDialog:new{
-        title = ctx.title,
-        buttons = {
-            {{
-                text = _("Refresh index"),
-                callback = function()
-                    UIManager:close(dialog)
-                    -- The heal-on-open trio (main.lua) — artifacts, notebook,
-                    -- pinned — then rebuild rows on the reveal repaint
-                    require("koassistant.artifacts.action_cache").refreshIndex(ctx.file)
-                    require("koassistant.chat.notebook").refreshIndexEntry(ctx.file)
-                    require("koassistant.artifacts.pinned_manager").refreshIndex(ctx.file)
-                    BookPage._stale = true
-                    UIManager:show(InfoMessage:new{ text = _("Index refreshed."), timeout = 2 })
-                end,
-            }},
-            {{
-                text = _("Export all artifacts…"),
-                callback = function()
-                    UIManager:close(dialog)
-                    exportAllArtifacts(ctx)
-                end,
-            }},
-            {{
-                text = _("Browse all books…"),
-                callback = function()
-                    UIManager:close(dialog)
-                    -- Overlay, not replacement: closing the browser reveals
-                    -- the page again (stale rebuild keeps counts honest)
-                    BookPage._stale = true
-                    ctx.plugin:showArtifactBrowser()
-                end,
-            }},
-            {{
-                text = _("Delete all artifacts…"),
-                callback = function()
-                    UIManager:close(dialog)
-                    confirmDeleteAll(ctx)
-                end,
-            }},
+    require("koassistant.ui.icon_menu").show(BookPage._menu, {
+        {
+            text = _("Refresh index"),
+            callback = function()
+                -- The heal-on-open trio (main.lua) — artifacts, notebook,
+                -- pinned — then rebuild rows on the reveal repaint
+                require("koassistant.artifacts.action_cache").refreshIndex(ctx.file)
+                require("koassistant.chat.notebook").refreshIndexEntry(ctx.file)
+                require("koassistant.artifacts.pinned_manager").refreshIndex(ctx.file)
+                BookPage._stale = true
+                UIManager:show(InfoMessage:new{ text = _("Index refreshed."), timeout = 2 })
+            end,
         },
-    }
-    UIManager:show(dialog)
+        {
+            text = _("Export all artifacts…"),
+            callback = function() exportAllArtifacts(ctx) end,
+        },
+        {
+            text = _("Export saved answers for Anki"),
+            callback = function() BookPage.exportForAnki(ctx) end,
+        },
+        {
+            text = _("Browse all books…"),
+            callback = function()
+                -- Overlay, not replacement: closing the browser reveals
+                -- the page again (stale rebuild keeps counts honest)
+                BookPage._stale = true
+                ctx.plugin:showArtifactBrowser()
+            end,
+        },
+        {
+            text = _("Delete all artifacts…"),
+            callback = function() confirmDeleteAll(ctx) end,
+        },
+    }, ctx.plugin)
 end
 
 --- Show the book page.

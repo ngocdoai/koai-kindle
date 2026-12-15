@@ -381,8 +381,8 @@ function Migrations.run(features)
   -- ONE-TIME seed (surrounding_context_plan.md): highlight actions' surrounding
   -- context used to fall back to the DICTIONARY context settings. Copy a tuned
   -- dictionary mode into the new highlight_context_mode so flag-true actions keep
-  -- their behavior after the decouple. Everyone else stays at the "none" default —
-  -- ambient context is opt-in and must not start flowing after an update.
+  -- their behavior after the decouple. Everyone else stays on the shipped value
+  -- (it was "none" when this was written; the sentence since B876, below).
   if not features._highlight_context_migrated then
     if features.highlight_context_mode == nil
         and features.dictionary_context_mode ~= nil
@@ -492,6 +492,68 @@ function Migrations.run(features)
       logger.info("KOAssistant: Auto-scroll Streaming moved to its new default, off")
     end
     features._stream_autoscroll_off_migrated = true
+    needs_save = true
+  end
+
+  -- ONE-TIME migration (B809): the Minimal Popup's view became Always by
+  -- default (a long answer scrolls beside its selection; it was "short", When
+  -- it fits, where a long answer opened the full window). A stored "short" is
+  -- cleared so those installs follow the new default too, for the same reason
+  -- as above: a settings reset writes the schema default into the file, so a
+  -- stored "short" says nothing about a choice. The view remembered for the
+  -- tile's On is cleared with it. The stamp means that When it fits picked
+  -- afterwards sticks. A stored "off" and a stored "always" are untouched.
+  if not features._minimal_popup_always_migrated then
+    if features.minimal_popup_mode == "short" then
+      features.minimal_popup_mode = nil
+      logger.info("KOAssistant: Minimal Popup View moved to its new default, Always")
+    end
+    if features._minimal_popup_prev_mode == "short" then
+      features._minimal_popup_prev_mode = nil
+    end
+    features._minimal_popup_always_migrated = true
+    needs_save = true
+  end
+
+  -- ONE-TIME migration (B876; the maintainer, 2026-12-08): Highlight Settings →
+  -- Surrounding Context became Sentence by default (the sentence a selection
+  -- stands in goes along with a question or an action about it; it was "none",
+  -- the selection alone). A stored "none" is cleared so those installs follow
+  -- the new default too, for the same reason as the two above: a settings
+  -- reset writes the schema default into the file, so a stored "none" says
+  -- nothing about a choice. The stamp means that None picked afterwards
+  -- sticks. A stored sentence, paragraph or characters is the reader's own and
+  -- untouched; so is a book's own value. Whether that text may go out at all
+  -- stays with the privacy setting for the text around what you tap.
+  if not features._highlight_context_sentence_migrated then
+    if features.highlight_context_mode == "none" then
+      features.highlight_context_mode = nil
+      logger.info("KOAssistant: Surrounding Context moved to its new default, Sentence")
+    end
+    features._highlight_context_sentence_migrated = true
+    needs_save = true
+  end
+
+  -- ONE-TIME migration (the maintainer, 2026-12-09): the (KOA) mark became
+  -- "Only names KOReader has too" in all three menus (Constants.KOA_MARK_DEFAULT;
+  -- it was every button). A stored "every button" (true) is cleared so those
+  -- installs follow the new default too: the setting was a switch until v0.26
+  -- and a settings reset writes the default into the file, so a stored true
+  -- says nothing about a choice. A stored Never (false) and a stored middle
+  -- choice are the reader's own and kept; the stamp means that Every
+  -- KOAssistant button picked afterwards sticks.
+  if not features._koa_mark_same_name_migrated then
+    local moved = false
+    for _surface, key in pairs(Constants.KOA_SUFFIX_KEYS) do
+      if features[key] == true then
+        features[key] = nil
+        moved = true
+      end
+    end
+    if moved then
+      logger.info("KOAssistant: the (KOA) mark moved to its new default, only names KOReader has too")
+    end
+    features._koa_mark_same_name_migrated = true
     needs_save = true
   end
 

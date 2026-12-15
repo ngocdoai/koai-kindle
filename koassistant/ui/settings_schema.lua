@@ -42,13 +42,36 @@ local function imageRowsProvider(plugin)
     return "openai_codex"
 end
 
--- A model row's value: "Default (<model>)", or the model a pick sends (a
--- retired pick shows its replacement)
-local function imageModelLabel(provider, stored)
-    if type(stored) ~= "string" or stored == "" or stored == "default" then
-        return T(_("Default (%1)"), ModelLists.getDefaultImageModel(provider) or "?")
+-- The open provider picked as the image provider (a custom provider, B845, or
+-- another provider of the reader's, B851: asked in OpenAI's images format at
+-- the reader's word, only as an explicit pick), nil for every other Provider
+-- value
+local function imageOpenProvider(plugin)
+    local f = plugin.settings:readSetting("features") or {}
+    local pick = f.image_gen_provider
+    if type(pick) == "string"
+            and require("koassistant.images.image_generator").openEndpoint(pick, f) then
+        return pick, f
     end
-    return ModelLists.resolveImageModel(provider, stored)
+end
+
+-- Whether the row of an open provider's model shows: the reader has a custom
+-- provider that could draw, or picked another provider of theirs
+local function imageOpenModelRowShown(plugin)
+    local ImageGenerator = require("koassistant.images.image_generator")
+    local f = plugin.settings:readSetting("features") or {}
+    return #ImageGenerator.providerOptions(f) > 1 + #ImageGenerator.PROVIDERS
+        or imageOpenProvider(plugin) ~= nil
+end
+
+-- A model row's value: "Default (<model>)", or the model a pick sends (a
+-- retired pick shows its replacement); a listed Replicate model by its name
+local function imageModelLabel(provider, stored)
+    local name = require("koassistant.images.image_generator").modelName
+    if type(stored) ~= "string" or stored == "" or stored == "default" then
+        return T(_("Default (%1)"), name(provider, ModelLists.getDefaultImageModel(provider)) or "?")
+    end
+    return name(provider, ModelLists.resolveImageModel(provider, stored))
 end
 
 -- A radio row's value in words: the option's own text (B458)
@@ -85,9 +108,12 @@ local IMAGE_DETAIL_OPTIONS = {
     { value = "best", text = _("Best") },
 }
 
+-- Prompt writer's choices as the reference lists them; the row's own list
+-- names each one's model (ImageOptions.writerModelItems)
 local IMAGE_WRITER_MODEL_OPTIONS = {
     { value = "chat", text = _("Chat model") },
     { value = "fast", text = _("Fast model") },
+    { value = "pick", text = _("Another model…") },
 }
 
 -- Helper: Build model list string from capabilities
@@ -103,6 +129,31 @@ local function getModelList(provider, capability)
     end
     return table.concat(models, "\n")
 end
+
+-- Short Selections as a Word has two doors (Highlight Settings, Dictionary
+-- Settings): one list of choices and one question for both
+local SHORT_SELECTION_OPTIONS = {
+    { value = 1, label = _("Off") },
+    { value = 2, label = _("Up to 2 words") },
+    { value = 3, label = _("Up to 3 words") },
+    { value = 4, label = _("Up to 4 words") },
+    { value = 5, label = _("Up to 5 words") },
+}
+local function shortSelectionsChanged(new_value, plugin)
+    if (tonumber(new_value) or 1) > 1 and plugin.warnIfLongPressBlocks then
+        plugin:warnIfLongPressBlocks("short")
+    end
+end
+
+-- The (KOA) mark is a choice of three in each of its three menus (B875): one
+-- list for the three rows. true and false are the values of the switch it
+-- was, kept as "every button" and "never", so a stored choice reads right
+-- (Constants.koaMode)
+local KOA_MARK_OPTIONS = {
+    { value = true, label = _("Every KOAssistant button") },
+    { value = Constants.KOA_SAME_NAME, label = _("Only names KOReader has too") },
+    { value = false, label = _("Never") },
+}
 
 local SettingsSchema = {
     -- Menu items in display order (flat structure matching main menu)
@@ -197,6 +248,20 @@ local SettingsSchema = {
             emoji = "\u{1F5C2}\u{FE0F}",
             callback = "showBookGroupsManager",
             separator = true,
+        },
+
+        -- Finding a setting by a word of its name (B793): KOReader's own menu
+        -- search, run on the menu this row is shown in. In the plugin's own
+        -- Settings window that is the plugin's rows alone; under KOReader's
+        -- Tools menu it is KOReader's whole menu, as its own Menu search is.
+        {
+            id = "search_settings",
+            type = "action",
+            text = _("Search Settings"),
+            emoji = "\u{1F50D}",
+            callback = "searchSettings",
+            keep_menu_open = true,
+            help_text = _("Find a setting by a word of its name. The results say where each one is and can take you there. Opened from KOReader's Tools menu, the search covers KOReader's own menus too."),
         },
 
         -- Provider & Model hub (top-level; merged from the old two rows,
@@ -305,14 +370,6 @@ local SettingsSchema = {
                                     help_text = _("Convert markdown syntax to readable plain text (headers, lists, etc). Disable to show raw markdown."),
                                 },
                             },
-                        },
-                        {
-                            id = "dictionary_text_mode",
-                            type = "toggle",
-                            text = _("Text Mode for Dictionary"),
-                            path = "features.dictionary_text_mode",
-                            default = false,
-                            help_text = _("Use Plain Text in dictionary windows whatever the View Mode."),
                         },
                     },
                 },
@@ -757,8 +814,8 @@ local SettingsSchema = {
                             default = "full",
                             options = {
                                 { value = "ask", label = _("Ask every time") },
-                                { value = "full", label = _("Full (metadata + chat)") },
-                                { value = "qa", label = _("Question + Response") },
+                                { value = "full", label = Constants.contentLabel("full") },
+                                { value = "qa", label = Constants.contentLabel("qa") },
                                 { value = "response", label = _("Last response only") },
                                 { value = "everything", label = _("Everything (debug)") },
                             },
@@ -772,8 +829,8 @@ local SettingsSchema = {
                             default = "qa",
                             options = {
                                 { value = "ask", label = _("Ask every time") },
-                                { value = "full", label = _("Full (metadata + chat)") },
-                                { value = "qa", label = _("Question + Response") },
+                                { value = "full", label = Constants.contentLabel("full") },
+                                { value = "qa", label = Constants.contentLabel("qa") },
                                 { value = "response", label = _("Last response only") },
                                 { value = "everything", label = _("Everything (debug)") },
                             },
@@ -788,8 +845,8 @@ local SettingsSchema = {
                             options = {
                                 { value = "global", label = _("Follow Copy Content") },
                                 { value = "ask", label = _("Ask every time") },
-                                { value = "full", label = _("Full (metadata + chat)") },
-                                { value = "qa", label = _("Question + Response") },
+                                { value = "full", label = Constants.contentLabel("full") },
+                                { value = "qa", label = Constants.contentLabel("qa") },
                                 { value = "response", label = _("Last response only") },
                                 { value = "everything", label = _("Everything (debug)") },
                             },
@@ -804,8 +861,8 @@ local SettingsSchema = {
                             options = {
                                 { value = "global", label = _("Follow Copy Content") },
                                 { value = "ask", label = _("Ask every time") },
-                                { value = "full", label = _("Full (metadata + chat)") },
-                                { value = "qa", label = _("Question + Response") },
+                                { value = "full", label = Constants.contentLabel("full") },
+                                { value = "qa", label = Constants.contentLabel("qa") },
                                 { value = "response", label = _("Last response only") },
                                 { value = "everything", label = _("Everything (debug)") },
                             },
@@ -1284,6 +1341,22 @@ local SettingsSchema = {
                             end,
                         },
                         {
+                            id = "xray_entry_lists",
+                            type = "radio",
+                            text_func = function(plugin)
+                                local f = plugin.settings:readSetting("features") or {}
+                                return T(_("Entry Lists: %1"),
+                                    f.xray_entry_lists == "names" and _("Names Only") or _("Name and Description"))
+                            end,
+                            path = "features.xray_entry_lists",
+                            default = "described",
+                            options = {
+                                { value = "described", text = _("Name with a line of description") },
+                                { value = "names", text = _("Names only") },
+                            },
+                            help_text = _("How the X-Ray's lists show their entries: a category's page (Cast, World, Ideas and the others), search results and the lists Look up in X-Ray opens. With a line of description, each name stands in bold with the start of its description underneath (for an entry found by a word of its description, the sentence with that word), and a page holds slightly fewer entries. Names only shows one line per entry, with its role or its category at the end of the row."),
+                        },
+                        {
                             id = "xray_appearances_rows",
                             type = "radio",
                             text_func = function(plugin)
@@ -1487,6 +1560,14 @@ local SettingsSchema = {
                     callback = "buildAdditionalLanguagesSubmenu",
                 },
                 {
+                    id = "answer_in_book_language",
+                    type = "toggle",
+                    text = _("Answer in the Book's Language"),
+                    path = "features.answer_in_book_language",
+                    default = false,
+                    help_text = _("Off by default. When on, a request about a book whose text is in one of Your Languages is answered in that language, as if it were the book's AI response language in Book Settings ▸ Languages: writing in another of your languages, or asking for one, still switches. The book's language is the Book text language picked there, else the one the book records. A book's own AI response language wins; translation and dictionary languages do not change."),
+                },
+                {
                     id = "book_text_language",
                     type = "dropdown",
                     text = _("Tell the AI the Book's Language"),
@@ -1508,26 +1589,100 @@ local SettingsSchema = {
             text = _("Dictionary Settings"),
             emoji = "📖",
             items = {
+                -- Grouped under headers (B785): the language row leads without
+                -- one (it names itself; with a "Language" header a later header
+                -- fell alone at the foot of the first page, ten rows a page).
                 -- (Popup visibility toggle + popup-actions manager live in
                 -- Menus & Buttons; behavior settings stay here)
                 {
                     id = "dictionary_language",
                     type = "submenu",
+                    quick = 1,
                     text_func = function(plugin)
+                        -- One name on every screen: "Dictionary Language" (it read
+                        -- "Response Language" here alone, which Book Settings uses
+                        -- for the language the AI answers in)
                         local f = plugin.settings:readSetting("features") or {}
-                        local lang = f.dictionary_language or "__FOLLOW_TRANSLATION__"
-                        if lang == "__FOLLOW_TRANSLATION__" then
-                            return _("Response Language: (Follow Translation)")
-                        elseif lang == "__FOLLOW_PRIMARY__" then
-                            return _("Response Language: (Follow Primary)")
+                        local lang = f.dictionary_language
+                        local primary = plugin:getEffectivePrimaryLanguage() or "English"
+                        if lang == "__FOLLOW_PRIMARY__" then
+                            return T(_("Dictionary Language: %1"), T(_("Follow Primary (%1)"), plugin:getLanguageDisplay(primary)))
+                        elseif lang == nil or lang == "" or lang == "__FOLLOW_TRANSLATION__" then
+                            local SystemPrompts = require("koassistant.prompts.system_prompts")
+                            local translation = SystemPrompts.translationFollowsPrimary(f) and primary or f.translation_language
+                            return T(_("Dictionary Language: %1"), T(_("Follow Translation (%1)"), plugin:getLanguageDisplay(translation)))
                         end
-                        return T(_("Response Language: %1"), plugin:getLanguageDisplay(lang))
+                        return T(_("Dictionary Language: %1"), plugin:getLanguageDisplay(lang))
                     end,
                     callback = "buildDictionaryLanguageMenu",
+                    help_text = _("The language dictionary answers are written in. It follows the Translation Language unless you pick another one here."),
+                    separator = true,
+                },
+                {
+                    id = "dictionary_start_header",
+                    type = "header",
+                    text = _("Starting a lookup"),
+                },
+                {
+                    id = "dictionary_bypass_enabled",
+                    type = "toggle",
+                    quick = 2,
+                    text = _("Bypass KOReader Dictionary"),
+                    path = "features.dictionary_bypass_enabled",
+                    default = false,
+                    help_text = _("A long-press on a word runs the Bypass Action in place of KOReader's dictionary, whatever KOReader's own Long-press on text settings say. Turn it off and KOReader does its own thing again. KOReader's Dictionary button in the highlight menu still opens its dictionary. Can also be toggled with a gesture."),
+                    on_change = function(new_value, plugin)
+                        -- Re-sync the bypass when setting changes
+                        if plugin.syncDictionaryBypass then
+                            local UIManager = require("ui/uimanager")
+                            UIManager:nextTick(function()
+                                plugin:syncDictionaryBypass()
+                            end)
+                        end
+                        -- turned on while KOReader's Long-press action is "Do
+                        -- nothing": say so, offer the one tap (B792, B799)
+                        if new_value and plugin.warnIfLongPressBlocks then
+                            plugin:warnIfLongPressBlocks("dictionary")
+                        end
+                    end,
+                },
+                {
+                    id = "dictionary_bypass_action",
+                    type = "submenu",
+                    quick = 2,
+                    text_func = function(plugin)
+                        local f = plugin.settings:readSetting("features") or {}
+                        local action_id = f.dictionary_bypass_action or "quick_define"
+                        -- the reader's own actions by name too (B610)
+                        local name = require("koassistant.prompts.action_service").bypassActionName(plugin, "highlight", action_id)
+                        return T(_("Bypass Action: %1"), name or T(_("%1 (no longer exists)"), action_id))
+                    end,
+                    callback = "buildDictionaryBypassActionMenu",
+                    help_text = _("The action a long-pressed word runs while the dictionary bypass is on. With Look up in X-Ray, a word that has an X-Ray entry opens it directly; any other word goes to KOReader's dictionary."),
+                },
+                {
+                    -- A second door (B796) to Highlight Settings' row: the same
+                    -- key, list and question, so the two cannot differ
+                    id = "dictionary_short_selection_words",
+                    type = "dropdown",
+                    quick = 2,
+                    text = _("Short Selections as a Word"),
+                    path = "features.short_selection_words",
+                    default = 1,
+                    options = SHORT_SELECTION_OPTIONS,
+                    on_change = shortSelectionsChanged,
+                    help_text = _("A selection of up to this many words is looked up like a single long-pressed word: in KOReader's dictionary, or by the dictionary bypass's action when that is on. Off by default. The same setting as Highlight Settings, Short Selections as a Word."),
+                    separator = true,
+                },
+                {
+                    id = "dictionary_sent_header",
+                    type = "header",
+                    text = _("What is sent"),
                 },
                 {
                     id = "dictionary_context_mode",
                     type = "submenu",
+                    quick = 3,
                     text_func = function(plugin)
                         local f = plugin.settings:readSetting("features") or {}
                         -- Must match BookSettings.resolveDictionaryContext (D1: "sentence")
@@ -1557,6 +1712,12 @@ local SettingsSchema = {
                         local f = plugin.settings:readSetting("features") or {}
                         return f.dictionary_context_mode == "characters"
                     end,
+                    separator = true,
+                },
+                {
+                    id = "dictionary_answer_header",
+                    type = "header",
+                    text = _("The answer"),
                 },
                 {
                     id = "dictionary_show_excerpt",
@@ -1567,28 +1728,101 @@ local SettingsSchema = {
                     help_text = _("Show a short excerpt of the text around the looked-up word above the answer, with the word in bold. Only for lookups that send context (Context Mode is not None). Nothing extra is sent. Also on the gear menu of dictionary windows."),
                 },
                 {
-                    id = "dictionary_disable_auto_save",
+                    id = "dictionary_enable_streaming",
                     type = "toggle",
-                    text = _("Disable Auto-save for Dictionary"),
-                    path = "features.dictionary_disable_auto_save",
+                    text = _("Enable Streaming"),
+                    path = "features.dictionary_enable_streaming",
                     default = true,
-                    help_text = _("When enabled, dictionary lookups are not auto-saved. When disabled, dictionary chats follow your general chat saving settings. You can always save manually from an expanded view."),
+                    help_text = _("Show a dictionary answer while it arrives. Turn off to wait for the whole answer. An action that is one of the Minimal Popup's gives its answer whole while the popup is on, whatever this says."),
                 },
                 {
-                    id = "dictionary_copy_content",
+                    id = "dictionary_text_mode",
+                    type = "toggle",
+                    text = _("Text Mode for Dictionary"),
+                    path = "features.dictionary_text_mode",
+                    default = false,
+                    help_text = _("Use Plain Text in dictionary windows whatever the View Mode."),
+                },
+                {
+                    -- KOReader's dictionaries in the Minimal Popup (B832;
+                    -- koassistant/ui/dict_popup.lua reads it per lookup). A
+                    -- second door: the Minimal Popup screen's row (the same key)
+                    id = "dictionary_in_popup",
+                    type = "toggle",
+                    text = _("Show KOReader's Dictionary in the Minimal Popup"),
+                    path = "features.dictionary_in_popup",
+                    default = false,
+                    help_text = _("A long-press on a word shows the definitions of KOReader's own dictionaries in the Minimal Popup, beside the word, in place of KOReader's dictionary window. No AI is asked and nothing is sent. With several dictionaries, tap the arrows at the bottom of the popup, or swipe left or right. Tap the popup to open KOReader's dictionary window for the same word; tap outside to close it. The + keeps the definition as the word's note. Wikipedia, a word with no definition and a word looked up inside KOReader's dictionary window open KOReader's window as before. While Bypass KOReader Dictionary is on, a long-press runs its action instead. Off by default. The same switch as Minimal Popup → Show KOReader's Dictionary in the Minimal Popup."),
+                },
+                {
+                    -- B895: the popup's own choice; the note's is Headword in the Note
+                    id = "dict_popup_headword",
                     type = "dropdown",
-                    text = _("Copy Content"),
-                    path = "features.dictionary_copy_content",
-                    default = "response",
+                    text = _("Headword in the Popup"),
+                    path = "features.dict_popup_headword",
+                    default = "always",
                     options = {
-                        { value = "global", label = _("Follow global setting") },
-                        { value = "ask", label = _("Ask every time") },
-                        { value = "full", label = _("Full (metadata + chat)") },
-                        { value = "qa", label = _("Question + Response") },
-                        { value = "response", label = _("Definition only (Recommended)") },
-                        { value = "everything", label = _("Everything (debug)") },
+                        { value = "always", label = _("Always") },
+                        { value = "differs", label = _("When it differs") },
+                        { value = "never", label = _("Never") },
                     },
-                    help_text = _("What to include when copying in dictionary view."),
+                    depends_on = { id = "dictionary_in_popup", value = true },
+                    help_text = _("A dictionary lists a word under its headword: \"sow\" for \"sowed\". When KOReader's dictionary shows in the Minimal Popup, the headword stands in bold above the definition, as at the top of KOReader's dictionary window: always, only when it is not the word in the book, or never. It is not shown twice (a definition that starts with its headword). What is saved in a note follows Headword in the Note."),
+                    separator = true,
+                },
+                {
+                    id = "dictionary_keep_header",
+                    type = "header",
+                    text = _("Keeping"),
+                },
+                {
+                    -- One list, two doors: the same list as under Saved Answers & Anki
+                    id = "dictionary_auto_note",
+                    type = "submenu",
+                    quick = 3,
+                    text_func = function(plugin)
+                        local f = plugin.settings:readSetting("features") or {}
+                        local n = 0
+                        for _k in pairs(Constants.resolveAutoNoteActions(f.auto_note_actions)) do n = n + 1 end
+                        if n == 0 then return _("Auto-save Answers as Notes: Off") end
+                        return T(_("Auto-save Answers as Notes: %1"), n)
+                    end,
+                    callback = "buildAutoNoteActionsMenu",
+                    help_text = _("Tick Quick Define or Dictionary here and every such answer for a word you long-press is saved automatically as a note on that word, with no tap. The same list as under Saved Answers & Anki, Auto-save Answers as Notes."),
+                },
+                {
+                    -- A second door (B796) to Menus & Buttons' row: the same key
+                    id = "dictionary_show_note",
+                    type = "toggle",
+                    text = _("Show +Note"),
+                    path = "features.show_note_in_dictionary",
+                    default = true,
+                    depends_on = { id = "enable_dictionary_hook", value = true },
+                    help_text = _("A +Note button in KOReader's dictionary popup, for a word you looked up in a book: it saves the definition on screen as a note on that word. No AI is used. The same switch as Menus & Buttons, Dictionary popup, Show +Note."),
+                },
+                {
+                    id = "dict_selection_saves_note",
+                    type = "toggle",
+                    text = _("Selecting Part of a Definition Saves It"),
+                    path = "features.dict_selection_saves_note",
+                    default = false,
+                    help_text = _("In KOReader's dictionary popup, for a word you looked up in a book: selecting part of the definition saves that part at once as the note on the word and closes the popup. It takes the place of KOReader's lookup of the selected text there. Off by default."),
+                },
+                {
+                    -- The dictionary's entry word above a definition kept from
+                    -- KOReader's dictionary, and in the Anki file's Headword
+                    -- column (B794; DictButtons.headwordLine, AnkiExport.row)
+                    id = "dict_note_headword",
+                    type = "dropdown",
+                    text = _("Headword in the Note"),
+                    path = "features.dict_note_headword",
+                    default = "differs",
+                    options = {
+                        { value = "differs", label = _("When it differs") },
+                        { value = "always", label = _("Always") },
+                        { value = "never", label = _("Never") },
+                    },
+                    help_text = _("A dictionary lists a word under its headword: \"sow\" for \"sowed\". When you save a definition from KOReader's dictionary popup, the headword can stand above it in the note, on a line of its own: only when it is not the word in the book, always, or never. It is not written twice (a definition that starts with its headword, a second part of the same entry).\n\nIn the file for Anki the headword is never part of the Back. It has a column of its own, Headword (Saved Answers & Anki, Anki Columns, unticked at first), filled by the same choice."),
                 },
                 {
                     id = "dictionary_note_content",
@@ -1599,52 +1833,40 @@ local SettingsSchema = {
                     options = {
                         { value = "global", label = _("Follow global setting") },
                         { value = "ask", label = _("Ask every time") },
-                        { value = "full", label = _("Full (metadata + chat)") },
-                        { value = "qa", label = _("Question + Response") },
+                        { value = "full", label = Constants.contentLabel("full") },
+                        { value = "qa", label = Constants.contentLabel("qa") },
                         { value = "response", label = _("Definition only (Recommended)") },
                         { value = "everything", label = _("Everything (debug)") },
                     },
                     help_text = _("What to include when saving dictionary results to a note."),
                 },
                 {
-                    id = "dictionary_enable_streaming",
+                    id = "dictionary_copy_content",
+                    type = "dropdown",
+                    text = _("Copy Content"),
+                    path = "features.dictionary_copy_content",
+                    default = "response",
+                    options = {
+                        { value = "global", label = _("Follow global setting") },
+                        { value = "ask", label = _("Ask every time") },
+                        { value = "full", label = Constants.contentLabel("full") },
+                        { value = "qa", label = Constants.contentLabel("qa") },
+                        { value = "response", label = _("Definition only (Recommended)") },
+                        { value = "everything", label = _("Everything (debug)") },
+                    },
+                    help_text = _("What to include when copying in dictionary view."),
+                },
+                {
+                    id = "dictionary_disable_auto_save",
                     type = "toggle",
-                    text = _("Enable Streaming"),
-                    path = "features.dictionary_enable_streaming",
+                    text = _("Disable Auto-save for Dictionary"),
+                    path = "features.dictionary_disable_auto_save",
                     default = true,
-                    help_text = _("Stream dictionary responses in real-time. Disable to wait for complete response."),
+                    help_text = _("When enabled, dictionary lookups are not auto-saved. When disabled, dictionary chats follow your general chat saving settings. You can always save manually from an expanded view."),
                 },
                 {
-                    id = "dictionary_bypass_enabled",
-                    type = "toggle",
-                    text = _("Bypass KOReader Dictionary"),
-                    path = "features.dictionary_bypass_enabled",
-                    default = false,
-                    help_text = _("Skip KOReader's dictionary and go directly to AI when tapping words. Can also be toggled via gesture."),
-                    on_change = function(new_value, plugin)
-                        -- Re-sync the bypass when setting changes
-                        if plugin.syncDictionaryBypass then
-                            local UIManager = require("ui/uimanager")
-                            UIManager:nextTick(function()
-                                plugin:syncDictionaryBypass()
-                            end)
-                        end
-                    end,
-                },
-                {
-                    id = "dictionary_bypass_action",
-                    type = "submenu",
-                    text_func = function(plugin)
-                        local f = plugin.settings:readSetting("features") or {}
-                        local action_id = f.dictionary_bypass_action or "quick_define"
-                        -- the reader's own actions by name too (B610)
-                        local name = require("koassistant.prompts.action_service").bypassActionName(plugin, "highlight", action_id)
-                        return T(_("Bypass Action: %1"), name or T(_("%1 (no longer exists)"), action_id))
-                    end,
-                    callback = "buildDictionaryBypassActionMenu",
-                    help_text = _("Action to trigger when dictionary bypass is enabled. With Look up in X-Ray, a tapped word that has an X-Ray entry opens it directly; any other word falls through to the normal dictionary."),
-                },
-                {
+                    -- Under Keeping (B796): whether a looked-up word is kept
+                    -- in KOReader's Vocabulary Builder
                     id = "dictionary_bypass_vocab_add",
                     type = "toggle",
                     text = _("Bypass: Follow Vocab Builder Auto-add"),
@@ -1662,47 +1884,83 @@ local SettingsSchema = {
             text = _("Translate Settings"),
             emoji = "🌍",
             items = {
-                -- Translation target (moved from Language Settings)
+                -- Who translates (B785): the AI model, or KOReader's translator
+                -- with no AI. One value for all books; a book's own is in Book
+                -- Settings ▸ Languages and one run's in the hold menu
+                -- (BookSettings.resolveTranslateEngine reads all three).
                 {
-                    id = "translation_use_primary",
-                    type = "toggle",
-                    text = _("Translate to Primary Language"),
-                    path = "features.translation_use_primary",
-                    default = true,
-                    help_text = _("Use your primary language as the translation target. Disable to choose a different target."),
-                    on_change = function(new_value, plugin)
-                        local f = plugin.settings:readSetting("features") or {}
-                        if new_value then
-                            f.translation_language = "__PRIMARY__"
-                            plugin.settings:saveSetting("features", f)
-                            plugin.settings:flush()
-                        end
-                    end,
+                    id = "translate_engine_header",
+                    type = "header",
+                    text = _("Translator and language"),
                 },
+                {
+                    id = "translate_engine",
+                    type = "dropdown",
+                    quick = 1,
+                    quick_choices = true,
+                    text = _("Translate With"),
+                    path = "features.translate_engine",
+                    default = "ai",
+                    options = {
+                        { value = "ai", label = _("AI model") },
+                        { value = "machine", label = _("Google Translate (no AI)"), short = _("Google Translate") },
+                    },
+                    help_text = _("Who translates when you use Translate (KOA), Translate Page or a bypass set to Translate.\n\nAI model: your AI provider.\n\nGoogle Translate: no AI and no key. The text you translate is sent to Google, through the service KOReader's own Translate uses. Nothing else is sent. It is fast and gives the same result every time; an AI model reads context and idiom better.\n\nA book can have its own choice (Book Settings, Languages), and a long-press on Translate offers the other one for a single translation."),
+                },
+                -- The translation language: ONE control, the list (its first row
+                -- follows the primary language). It was a switch plus the list
+                -- the switch revealed, and unticking the switch alone changed
+                -- nothing. `translation_use_primary` stays a key the list
+                -- writes (SystemPrompts.translationFollowsPrimary reads it).
                 {
                     id = "translation_language",
                     type = "submenu",
+                    quick = 1,
                     text_func = function(plugin)
                         local f = plugin.settings:readSetting("features") or {}
-                        local target = f.translation_language
-                        if target == "__PRIMARY__" or target == nil or target == "" then
+                        if require("koassistant.prompts.system_prompts").translationFollowsPrimary(f) then
                             local primary = plugin:getEffectivePrimaryLanguage() or "English"
-                            target = primary
+                            return T(_("Translation Language: %1"), T(_("Follow Primary (%1)"), plugin:getLanguageDisplay(primary)))
                         end
-                        return T(_("Translation Target: %1"), plugin:getLanguageDisplay(target))
+                        return T(_("Translation Language: %1"), plugin:getLanguageDisplay(f.translation_language))
                     end,
                     callback = "buildTranslationLanguageMenu",
-                    depends_on = { id = "translation_use_primary", value = false },
+                    help_text = _("The language Translate translates into. It follows your primary language unless you pick another one here."),
+                },
+                -- KOReader's own Translate in the plugin's popup and window
+                -- (B785): read at each call by main.lua's wrappers of
+                -- ReaderHighlight's translate and onTranslateCurrentPage
+                -- (AskGPT:syncTranslateTakeover). On the Translate tile's panel
+                -- too, first of its switches (the maintainer, 2026-12-02).
+                {
+                    id = "translate_takeover_koreader",
+                    type = "toggle",
+                    quick = 2,
+                    text = _("Take Over KOReader's Translate"),
+                    path = "features.translate_takeover_koreader",
+                    default = false,
+                    help_text = _("KOReader has a Translate of its own: a button in the highlight menu, a long-press action and Translate current page. With this on, each of them shows its translation in KOAssistant's popup or window instead of KOReader's, where you can keep it as a note with one tap.\n\nIt still translates with Google Translate, whatever Translate With says, and into the Translation Language above. So Translate can be Google's and Translate (KOA) your AI model's, side by side.\n\nOff: KOReader's own translation window. The Translate button in KOReader's dictionary window always stays KOReader's."),
                     separator = true,
                 },
-                -- Translate view settings
                 {
-                    id = "translate_disable_auto_save",
+                    id = "translate_sent_header",
+                    type = "header",
+                    text = _("What is sent"),
+                },
+                {
+                    id = "translate_use_context",
                     type = "toggle",
-                    text = _("Disable Auto-Save for Translate"),
-                    path = "features.translate_disable_auto_save",
-                    default = true,
-                    help_text = _("Translations are not auto-saved. Save manually via → Chat button."),
+                    quick = 2,
+                    text = _("Include Surrounding Context"),
+                    path = "features.translate_use_context",
+                    default = false,
+                    help_text = _("Send the text around the highlight along with translations, so the AI can resolve pronouns, tone, and ambiguous words. Uses the Surrounding Context mode from Highlight Settings (sentence when that is off). For words you select inside a window (a footnote, a looked-up entry, an answer) it sends that window's text, as much as Menus & Buttons → Text Sent Along from a Window says. Never applies to full-page translation, and Google Translate is never given it."),
+                    separator = true,
+                },
+                {
+                    id = "translate_answer_header",
+                    type = "header",
+                    text = _("The answer"),
                 },
                 {
                     id = "translate_enable_streaming",
@@ -1710,48 +1968,7 @@ local SettingsSchema = {
                     text = _("Enable Streaming"),
                     path = "features.translate_enable_streaming",
                     default = true,
-                    help_text = _("Stream translation responses in real-time."),
-                },
-                {
-                    id = "translate_use_context",
-                    type = "toggle",
-                    text = _("Include Surrounding Context"),
-                    path = "features.translate_use_context",
-                    default = false,
-                    help_text = _("Send the text around the highlight along with translations, so the AI can resolve pronouns, tone, and ambiguous words. Uses the Surrounding Context mode from Highlight Settings (sentence when that is off). Never applies to full-page translation."),
-                },
-                {
-                    id = "translate_copy_content",
-                    type = "dropdown",
-                    text = _("Copy Content"),
-                    path = "features.translate_copy_content",
-                    default = "response",
-                    options = {
-                        { value = "global", label = _("Follow global setting") },
-                        { value = "ask", label = _("Ask every time") },
-                        { value = "full", label = _("Full (metadata + chat)") },
-                        { value = "qa", label = _("Question + Response") },
-                        { value = "response", label = _("Translation only") },
-                        { value = "everything", label = _("Everything (debug)") },
-                    },
-                    help_text = _("What to include when copying in translate view."),
-                },
-                {
-                    id = "translate_note_content",
-                    type = "dropdown",
-                    text = _("Note Content"),
-                    path = "features.translate_note_content",
-                    default = "response",
-                    options = {
-                        { value = "global", label = _("Follow global setting") },
-                        { value = "ask", label = _("Ask every time") },
-                        { value = "full", label = _("Full (metadata + chat)") },
-                        { value = "qa", label = _("Question + Response") },
-                        { value = "response", label = _("Translation only") },
-                        { value = "everything", label = _("Everything (debug)") },
-                    },
-                    help_text = _("What to include when saving to note in translate view."),
-                    separator = true,
+                    help_text = _("Show a translation while it arrives. While Translate is one of the Minimal Popup's actions and the popup is on, a translation of selected text arrives whole, whatever this says."),
                 },
                 -- Original text visibility
                 {
@@ -1800,6 +2017,70 @@ local SettingsSchema = {
                     path = "features.translate_hide_full_page",
                     default = true,
                     help_text = _("Always hide original text for full page translations. Overrides all other visibility settings when enabled. Disable to use your normal Original Text setting above."),
+                    separator = true,
+                },
+                {
+                    id = "translate_keep_header",
+                    type = "header",
+                    text = _("Keeping"),
+                },
+                {
+                    -- One value, two doors: Translate's place on the list under
+                    -- Saved Answers & Anki (Auto-save Answers as Notes)
+                    id = "translate_auto_note",
+                    type = "action",
+                    quick = 2,
+                    text_func = function(plugin)
+                        local f = plugin.settings:readSetting("features") or {}
+                        if Constants.resolveAutoNoteActions(f.auto_note_actions).translate then
+                            return _("Auto-save Translations as Notes: On")
+                        end
+                        return _("Auto-save Translations as Notes: Off")
+                    end,
+                    callback = "toggleAutoNoteTranslate",
+                    keep_menu_open = true,
+                    help_text = _("Every translation of text you select is saved automatically as a note on that text, with no tap. The same switch as Translate under Saved Answers & Anki, Auto-save Answers as Notes."),
+                },
+                {
+                    id = "translate_note_content",
+                    type = "dropdown",
+                    text = _("Note Content"),
+                    path = "features.translate_note_content",
+                    default = "response",
+                    options = {
+                        { value = "global", label = _("Follow global setting") },
+                        { value = "ask", label = _("Ask every time") },
+                        { value = "full", label = Constants.contentLabel("full") },
+                        { value = "qa", label = Constants.contentLabel("qa") },
+                        { value = "response", label = _("Translation only") },
+                        { value = "everything", label = _("Everything (debug)") },
+                    },
+                    help_text = _("What to include when saving to note in translate view."),
+                },
+                {
+                    id = "translate_copy_content",
+                    type = "dropdown",
+                    text = _("Copy Content"),
+                    path = "features.translate_copy_content",
+                    default = "response",
+                    options = {
+                        { value = "global", label = _("Follow global setting") },
+                        { value = "ask", label = _("Ask every time") },
+                        { value = "full", label = Constants.contentLabel("full") },
+                        { value = "qa", label = Constants.contentLabel("qa") },
+                        { value = "response", label = _("Translation only") },
+                        { value = "everything", label = _("Everything (debug)") },
+                    },
+                    help_text = _("What to include when copying in translate view."),
+                },
+                -- Translate view settings
+                {
+                    id = "translate_disable_auto_save",
+                    type = "toggle",
+                    text = _("Disable Auto-Save for Translate"),
+                    path = "features.translate_disable_auto_save",
+                    default = true,
+                    help_text = _("Translations are not auto-saved. Save manually via → Chat button."),
                 },
             },
         },
@@ -1816,15 +2097,20 @@ local SettingsSchema = {
                     type = "dropdown",
                     text = _("Minimal Popup View"),
                     path = "features.minimal_popup_mode",
-                    -- Internal value "short" predates the fit-based rename; it now
-                    -- means "when it fits" (no migration — semantics only sharpened).
-                    default = "short",
+                    -- Internal value "short" predates the fit-based rename; it
+                    -- means "when it fits". The default is Always since v0.26
+                    -- (B809: a long answer scrolls beside its selection); it is
+                    -- written once, in Constants, and Constants.minimalPopupMode
+                    -- is the one read.
+                    default = Constants.DEFAULT_MINIMAL_POPUP_MODE,
+                    quick = 1,
+                    quick_choices = true,
                     options = {
                         { value = "off", label = _("Off") },
                         { value = "short", label = _("When it fits") },
                         { value = "always", label = _("Always") },
                     },
-                    help_text = _("Show responses from the actions below in a small popup: just the response, no buttons. Tap the popup to open the full window; tap outside to dismiss. 'When it fits' shows the popup only when the whole response fits inside it; longer responses open the full window directly. 'Always' shows the popup for any response; one that is too long scrolls inside it (swipe up or down, or use the page-turn keys). Streaming is skipped for these requests. Never applies to full-page translation."),
+                    help_text = _("Show responses from the actions below in a small popup: just the response, with a small mark to save it as a note. Tap the popup to open the full window; tap outside to dismiss. 'Always' shows the popup for any response; one that is too long scrolls inside it (swipe up or down, or use the page-turn keys), in a box that stays beside the text you selected instead of covering it. 'When it fits' shows the popup only when the whole response fits inside it; longer responses open the full window directly. The selected text stays marked while the popup is open. Streaming is skipped for these requests. Never applies to full-page translation."),
                 },
                 {
                     id = "minimal_popup_style",
@@ -1832,11 +2118,64 @@ local SettingsSchema = {
                     text = _("Popup Style"),
                     path = "features.minimal_popup_style",
                     default = "box",
+                    quick = 1,
+                    quick_choices = true,
                     options = {
-                        { value = "box", label = _("Floating box (near the selection)") },
-                        { value = "panel", label = _("Footnote panel (bottom of the screen)") },
+                        { value = "box", label = _("Floating box (near the selection)"), short = _("Floating box") },
+                        { value = "panel", label = _("Footnote panel (bottom of the screen)"), short = _("Footnote panel") },
                     },
-                    help_text = _("Where the popup appears. The floating box sits next to the selected text and is as wide as the chat window. The footnote panel sits at the bottom of the screen from edge to edge, like KOReader's footnote popups. Either one is as tall as the response needs, up to about half the screen."),
+                    help_text = _("Where the popup appears. The floating box sits next to the selected text, as wide as KOReader's own dictionary window, or only as wide as a short answer. The footnote panel sits at the bottom of the screen from edge to edge, like KOReader's footnote popups. Either one is as tall as the response needs, up to about half the screen."),
+                },
+                {
+                    -- The popup's own text size (B803). Unset = the chat
+                    -- window's; the popup's own menus set any size from 12
+                    -- to 32
+                    id = "minimal_popup_font_size",
+                    type = "dropdown",
+                    text = _("Popup Font Size"),
+                    path = "features.minimal_popup_font_size",
+                    default = "window",
+                    quick = 1,
+                    options = {
+                        { value = "window", label = _("As the chat window") },
+                        { value = 14, label = "14" },
+                        { value = 16, label = "16" },
+                        { value = 18, label = "18" },
+                        { value = 20, label = "20" },
+                        { value = 22, label = "22" },
+                        { value = 24, label = "24" },
+                        { value = 26, label = "26" },
+                        { value = 28, label = "28" },
+                        { value = 30, label = "30" },
+                        { value = 32, label = "32" },
+                    },
+                    help_text = _("The text size in the Minimal Popup alone. 'As the chat window' uses the chat window's Font Size. The popup's own menus (a long-press on its + or tick, the menu of a saved answer) set it too, in steps of one."),
+                },
+                {
+                    -- A second door to the saved answers' switch (the row
+                    -- kept_answer_popup of Saved Answers & Anki: the same
+                    -- key): it is about this popup, and it holds whatever the
+                    -- view above says, which is why it stands beside it. Not
+                    -- on the popup's long-press screen (no `quick`): it is set
+                    -- once, and that screen is nearly as tall as an e-reader's
+                    -- with its list of actions
+                    id = "minimal_popup_kept_answers",
+                    type = "toggle",
+                    text = _("Show Saved Answers in the Minimal Popup"),
+                    path = "features.kept_answer_popup",
+                    default = true,
+                    help_text = _("A tap on a highlighted passage whose note holds an answer KOAssistant saved shows the note in the minimal popup, beside the passage. It applies to every saved answer, also while the view above is Off: that one is about new answers. Off: KOReader's note window opens at once. The same switch as Saved Answers & Anki → Show Saved Answers in the Minimal Popup."),
+                },
+                {
+                    -- A second door to Dictionary Settings' row (B832: the
+                    -- same key). It holds whatever the view above says: that
+                    -- one is about the answers of actions
+                    id = "minimal_popup_dictionary",
+                    type = "toggle",
+                    text = _("Show KOReader's Dictionary in the Minimal Popup"),
+                    path = "features.dictionary_in_popup",
+                    default = false,
+                    help_text = _("A long-press on a word shows the definitions of KOReader's own dictionaries in the Minimal Popup, beside the word, in place of KOReader's dictionary window. No AI is asked and nothing is sent. With several dictionaries, tap the arrows at the bottom of the popup, or swipe left or right. Tap the popup to open KOReader's dictionary window for the same word; tap outside to close it. The + keeps the definition as the word's note. Wikipedia, a word with no definition and a word looked up inside KOReader's dictionary window open KOReader's window as before. While Bypass KOReader Dictionary is on, a long-press runs its action instead. Off by default. The same switch as Dictionary Settings → Show KOReader's Dictionary in the Minimal Popup."),
                 },
                 {
                     id = "minimal_popup_actions",
@@ -1861,19 +2200,29 @@ local SettingsSchema = {
             text = _("Highlight Settings"),
             emoji = "✏️",
             items = {
+                -- Under two headings (B796): what goes along with a selection,
+                -- and what selecting text does. What is kept of an answer and
+                -- the file for Anki have their own section, Saved Answers & Anki.
+                {
+                    id = "highlight_sent_header",
+                    type = "header",
+                    text = _("What is sent"),
+                },
                 {
                     id = "highlight_context_mode",
                     type = "dropdown",
                     text = _("Surrounding Context"),
                     path = "features.highlight_context_mode",
-                    default = "none",
+                    -- Sentence as shipped since B876 (it was "none"): the one
+                    -- constant the resolver reads too
+                    default = Constants.DEFAULT_HIGHLIGHT_CONTEXT_MODE,
                     options = {
                         { value = "none", label = _("None (off)") },
                         { value = "sentence", label = _("Sentence") },
                         { value = "paragraph", label = _("Paragraph(s)") },
                         { value = "characters", label = _("Characters") },
                     },
-                    help_text = _("Automatically send the text around a highlight with highlight questions and actions, so the AI sees the passage in context. Capped at 2000 characters. Dictionary lookups and actions with their own scope selection are unaffected. Can be overridden per book in Book Settings."),
+                    help_text = _("The text around a selection in the book that goes along with a question or an action about it (Explain, ELI5, Quick Explain and the like), so the AI reads your words in their place.\n\nSentence (the default): the sentence the selection stands in and the one before it. Paragraph(s) and Characters send more, or a set amount. None: the selection alone.\n\nNever more than 2000 characters, and only where your privacy settings let the text around what you tap be sent. Dictionary lookups have their own Context Mode in Dictionary Settings, Translate has its own switch in Translate Settings, and an action with a scope selection of its own is not affected. A book can have its own choice in Book Settings. For words you select inside a window (a footnote, a looked-up entry, an answer), Menus & Buttons → Text Sent Along from a Window takes this setting's place."),
                 },
                 {
                     id = "highlight_context_direction",
@@ -1933,12 +2282,22 @@ local SettingsSchema = {
                     separator = true,
                 },
                 {
+                    id = "highlight_selecting_header",
+                    type = "header",
+                    text = _("Selecting text"),
+                },
+                {
                     id = "highlight_bypass_enabled",
                     type = "toggle",
                     text = _("Enable Highlight Bypass"),
                     path = "features.highlight_bypass_enabled",
                     default = false,
-                    help_text = _("Immediately trigger an action when text is selected, skipping the highlight menu. Can also be toggled via gesture."),
+                    help_text = _("Selecting text runs the Bypass Action at once, in place of KOReader's highlight menu, or of whatever KOReader's own Long-press on text is set to (Highlight, Translate and so on). Turn it off and KOReader does its own thing again. A very long press still opens the highlight menu. Can also be toggled with a gesture."),
+                    on_change = function(new_value, plugin)
+                        if new_value and plugin.warnIfLongPressBlocks then
+                            plugin:warnIfLongPressBlocks("highlight")
+                        end
+                    end,
                 },
                 {
                     id = "highlight_bypass_action",
@@ -1951,10 +2310,103 @@ local SettingsSchema = {
                         return T(_("Bypass Action: %1"), name or T(_("%1 (no longer exists)"), action_id))
                     end,
                     callback = "buildHighlightBypassActionMenu",
-                    help_text = _("Action to trigger when highlight bypass is enabled"),
+                    help_text = _("The action selected text runs while the highlight bypass is on."),
+                },
+                {
+                    -- What counts as a word (B791). KOReader has no count: a
+                    -- word held in place is looked up, anything dragged is a
+                    -- selection. Read through ChatGPTViewer.countsAsWord.
+                    id = "short_selection_words",
+                    type = "dropdown",
+                    text = _("Short Selections as a Word"),
+                    path = "features.short_selection_words",
+                    default = 1,
+                    options = SHORT_SELECTION_OPTIONS,
+                    on_change = shortSelectionsChanged,
+                    help_text = _("A selection of up to this many words is looked up like a single long-pressed word: in KOReader's dictionary, or by the dictionary bypass's action when that is on. Longer selections open the highlight menu, or run the highlight bypass, as before. It also counts for text you select inside KOAssistant's windows. Off by default. In the book it applies whatever KOReader's own Long-press on text is set to; a very long press still opens the highlight menu."),
                 },
                 -- (Highlight-menu visibility toggles + actions manager live in
                 -- Menus & Buttons; behavior settings stay here)
+            },
+        },
+
+        -- Saved Answers & Anki (B796): what is kept as a highlight's note, how
+        -- a kept answer is shown again, and the file for Anki. These rows stood
+        -- in Highlight Settings; their ids, keys and values are as they were.
+        {
+            id = "saved_answers_settings",
+            type = "submenu",
+            text = _("Saved Answers & Anki"),
+            emoji = "\u{1F516}",
+            items = {
+                {
+                    id = "auto_note_actions",
+                    type = "submenu",
+                    text_func = function(plugin)
+                        local f = plugin.settings:readSetting("features") or {}
+                        local n = 0
+                        for _k in pairs(Constants.resolveAutoNoteActions(f.auto_note_actions)) do n = n + 1 end
+                        if n == 0 then return _("Auto-save Answers as Notes: Off") end
+                        return T(_("Auto-save Answers as Notes: %1"), n)
+                    end,
+                    callback = "buildAutoNoteActionsMenu",
+                    help_text = _("Answers of the ticked actions are saved automatically as a note on the text you selected, the way Save to Note saves them, with no tap. None by default. In the Minimal Popup such an answer arrives with a tick; tap the tick to take that one back out."),
+                },
+                {
+                    -- A tap on a passage whose note the plugin wrote
+                    -- (main.lua syncKeptNotePopup, HighlightNote.popupParts)
+                    id = "kept_answer_popup",
+                    type = "toggle",
+                    text = _("Show Saved Answers in the Minimal Popup"),
+                    path = "features.kept_answer_popup",
+                    default = true,
+                    help_text = _("A tap on a highlighted passage whose note holds an answer KOAssistant saved shows the note in the minimal popup, beside the passage, with its formatting. It applies to every saved answer, whatever action it came from and whether or not the popup is on for new answers. Tap the popup for the note's menu: Edit note, Delete note, Highlight menu, KOReader's own note window, and where the answer came from. Off: KOReader's note window opens at once."),
+                    separator = true,
+                },
+                {
+                    id = "anki_file_header",
+                    type = "header",
+                    text = _("File for Anki"),
+                },
+                {
+                    -- Which saved answers go into a book's file for Anki
+                    -- (koassistant/chat/anki_export.lua; the row that writes
+                    -- the file is in the Book Hub's menu)
+                    id = "anki_export_actions",
+                    type = "submenu",
+                    text_func = function(plugin)
+                        local f = plugin.settings:readSetting("features") or {}
+                        local n = 0
+                        for _k in pairs(Constants.resolveAnkiExportActions(f.anki_export_actions)) do n = n + 1 end
+                        return T(_("Answers Exported for Anki: %1"), n)
+                    end,
+                    callback = "buildAnkiExportActionsMenu",
+                    help_text = _("A book's saved answers can be written as a file that Anki imports: open the book's Book Hub, tap the menu icon, then Export saved answers for Anki. Each highlight whose note holds a saved answer of a ticked action becomes one row: the passage, and the note as it reads. Translate, Quick Define and Dictionary by default. The whole file is written at every export, and Anki adds what is new."),
+                },
+                {
+                    -- The file's columns as one list (B789): ticked, ordered
+                    -- and named by the reader (AnkiExport.columns)
+                    id = "anki_columns",
+                    type = "action",
+                    text_func = function(plugin)
+                        local f = plugin.settings:readSetting("features") or {}
+                        return T(_("Anki Columns: %1"),
+                            require("koassistant.chat.anki_export").columnsSummary(f))
+                    end,
+                    callback = "showAnkiColumns",
+                    keep_menu_open = true,
+                    help_text = _("The columns of the file for Anki: tick the ones you want in it, move them into your order, and give each the name of your note type's field. Anki fills a field from the column of the same name, so Front and Back fill Anki's own note types with no mapping. Model, Saved and Headword (what answered, the day, and the word a dictionary lists a kept definition under) are left out until you tick them. One setup for all books."),
+                },
+                {
+                    -- One file for every book (B788); the per-book file stays in
+                    -- each Book Hub's menu
+                    id = "anki_export_all",
+                    type = "action",
+                    text = _("Export All Books' Saved Answers for Anki"),
+                    callback = "exportAllForAnki",
+                    keep_menu_open = true,
+                    help_text = _("Writes one file with the saved answers of every book in KOReader's history, for Anki's File > Import. Each row names its book and carries it as a tag, so you can filter or move the cards by book inside Anki. The rows and their ids are the same as in a book's own file (the Book Hub's menu), so importing both adds nothing twice."),
+                },
             },
         },
 
@@ -2422,11 +2874,12 @@ local SettingsSchema = {
                 -- explicit old OFF was migrated to a menu dismissal.)
                 {
                     id = "show_koa_suffix_in_highlight",
-                    type = "toggle",
-                    text = _("Show (KOA) on KOAssistant's buttons"),
+                    type = "dropdown",
+                    text = _("(KOA) Mark"),
                     path = "features.show_koa_suffix_in_highlight",
-                    default = true,
-                    help_text = _("Mark KOAssistant's buttons in the highlight menu with '(KOA)', to tell them apart from KOReader's own. Takes effect the next time the menu opens."),
+                    default = Constants.KOA_MARK_DEFAULT,
+                    options = KOA_MARK_OPTIONS,
+                    help_text = _("Which of KOAssistant's buttons in the highlight menu end with '(KOA)', to tell them apart from KOReader's own.\n\nEvery KOAssistant button: all of them.\n\nOnly names KOReader has too (the default): only a button whose name one of KOReader's own buttons has as well, such as Translate and Dictionary.\n\nNever: no mark.\n\nTakes effect the next time the menu opens."),
                 },
                 {
                     id = "highlight_menu_actions",
@@ -2453,12 +2906,22 @@ local SettingsSchema = {
                 },
                 {
                     id = "show_koa_suffix_in_dictionary",
-                    type = "toggle",
-                    text = _("Show (KOA) on KOAssistant's buttons"),
+                    type = "dropdown",
+                    text = _("(KOA) Mark"),
                     path = "features.show_koa_suffix_in_dictionary",
+                    default = Constants.KOA_MARK_DEFAULT,
+                    options = KOA_MARK_OPTIONS,
+                    depends_on = { id = "enable_dictionary_hook", value = true },
+                    help_text = _("Which of KOAssistant's buttons in KOReader's dictionary and Wikipedia windows end with '(KOA)', to tell them apart from KOReader's own.\n\nEvery KOAssistant button: all of them.\n\nOnly names KOReader has too (the default): a button whose name one of KOReader's own buttons has as well, such as Dictionary, and the Chat button, which stands among KOReader's own buttons.\n\nNever: no mark.\n\nTakes effect on the next lookup."),
+                },
+                {
+                    id = "show_note_in_dictionary",
+                    type = "toggle",
+                    text = _("Show +Note"),
+                    path = "features.show_note_in_dictionary",
                     default = true,
                     depends_on = { id = "enable_dictionary_hook", value = true },
-                    help_text = _("Mark KOAssistant's buttons in the dictionary popup with '(KOA)', to tell them apart from KOReader's own. Takes effect on the next lookup."),
+                    help_text = _("Add a +Note button to KOReader's dictionary popup, for a word you looked up in a book: it saves the definition on screen as a note on that word, the way Save to Note saves an AI answer. The word keeps one highlight, the note shows again when you tap the word, and it can be exported for Anki. No AI is used."),
                 },
                 {
                     id = "dictionary_popup_actions",
@@ -2597,11 +3060,12 @@ local SettingsSchema = {
                 },
                 {
                     id = "show_koa_suffix_in_file_browser",
-                    type = "toggle",
-                    text = _("Show (KOA) on KOAssistant's buttons"),
+                    type = "dropdown",
+                    text = _("(KOA) Mark"),
                     path = "features.show_koa_suffix_in_file_browser",
-                    default = true,
-                    help_text = _("Mark KOAssistant's buttons in the file browser's long-press menu with '(KOA)', to tell them apart from KOReader's own."),
+                    default = Constants.KOA_MARK_DEFAULT,
+                    options = KOA_MARK_OPTIONS,
+                    help_text = _("Which of KOAssistant's buttons in the file browser's long-press menu end with '(KOA)', to tell them apart from KOReader's own.\n\nEvery KOAssistant button: all of them.\n\nOnly names KOReader has too (the default): a button whose name one of KOReader's own buttons has as well, and About, whose name alone could be one of KOReader's.\n\nNever: no mark."),
                 },
                 {
                     id = "file_browser_actions",
@@ -2677,14 +3141,36 @@ local SettingsSchema = {
                     text = _("Enhance text selection"),
                     path = "features.enhance_text_selection",
                     default = false,
-                    help_text = _("Add dictionary lookup and action popup to text selection in KOReader viewers (Dictionary, TextViewer, etc.). Single word → dictionary, long press single word or multi-word → popup with Copy, Dictionary, Translate. Requires restart."),
-                    on_change = function()
-                        local InfoMessage = require("ui/widget/infomessage")
-                        local UIManager = require("ui/uimanager")
-                        UIManager:show(InfoMessage:new{
-                            text = _("Please restart KOReader for this change to take effect."),
-                        })
-                    end,
+                    help_text = _("Text you select in KOReader's own windows (its dictionary popup, its text viewers, its footnote popups) gets the menu a selection has in KOAssistant's windows: Copy, Dictionary, Wikipedia, Translate, your quick actions, and Save Selection to Note for a word you looked up in a book. One word is looked up in the dictionary at once; a longer selection, or a very long press, opens the menu. Off: KOReader does its own thing there. A change applies to the next window you open."),
+                },
+                {
+                    -- Which actions the selection's menu offers as rows (B824):
+                    -- KOAssistant's own windows and, with the switch above,
+                    -- KOReader's
+                    id = "selection_menu_actions",
+                    type = "action",
+                    text = _("Selection Menu Actions"),
+                    callback = "showSelectionMenuManager",
+                    keep_menu_open = true,
+                    help_text = _("Choose and order the actions offered in the menu that text selected inside a window gets (a chat, an X-Ray page, and with Enhance text selection KOReader's dictionary, text viewers and footnote popups). An action runs on the selected text, with as much of the window's own text for context as the next setting says (the book's title and author are not added), and its answer opens beside the selection where the Minimal Popup is on for it. Until you add or remove an action it follows the Minimal Popup's own actions, with Translate first (Translate, Quick Define and Quick Explain by default); moving rows changes their order alone. A long-press on a row of the menu itself runs the action another way once, or removes it from the menu."),
+                },
+                {
+                    -- How much of a window's own text goes along with a chat
+                    -- or an action about words selected in it (B824 step 3,
+                    -- B846; koassistant/ui/window_chat.lua reads it)
+                    id = "window_selection_context",
+                    type = "dropdown",
+                    text = _("Text Sent Along from a Window"),
+                    path = "features.window_selection_context",
+                    default = "auto",
+                    options = {
+                        { value = "auto", label = _("Whole text when short, else the paragraph") },
+                        { value = "whole", label = _("Whole text") },
+                        { value = "paragraph", label = _("Paragraph") },
+                        { value = "sentence", label = _("Sentence") },
+                        { value = "none", label = _("Nothing") },
+                    },
+                    help_text = _("When you select words in a window (a footnote, a lookup entry, an answer, an X-Ray entry) and start a chat or run an action on them, this much of that window's own text goes along as context: the whole text when it is short (up to 8,000 characters; up to 2,000 for a footnote, which is the book's own text) and the paragraph when it is longer, the whole text whatever its length, the paragraph or the sentence around the words, or nothing. An action takes it where it would take the text around a selection in the book: Translate takes none, and dictionary actions take the words' sentence as Dictionary Settings say. Change it for one chat with the Ctx chip of the input window, where the row for a long text says how long it is; hold the chip to change it here. Text that needs your yes for the provider (an X-Ray entry built from the book's text, for one) is asked for when it is sent."),
                     separator = true,
                 },
                 -- (The old tail "Input dialog" header + gear-pointer info row is
@@ -2711,7 +3197,7 @@ local SettingsSchema = {
             emoji = "🪄",
             callback = "rerunSetupWizard",
             keep_menu_open = true,
-            help_text = _("Re-run any part of the setup: the provider, privacy, your language, the emoji icons and their font, the (KOA) mark on the plugin's buttons, the panels' gestures. Each topic shows whether it is set up."),
+            help_text = _("Re-run any part of the setup: the provider, privacy, your language, the emoji icons and their font, the (KOA) mark on the plugin's buttons, text selection in KOReader's windows, the panels' gestures. Each topic shows whether it is set up."),
         },
         -- Backup & Reset submenu
         {
@@ -2813,9 +3299,9 @@ local SettingsSchema = {
                             id = "quick_reset_actions",
                             type = "action",
                             text = _("Quick: Actions only"),
-                            help_text = _("Resets all action-related settings:\n• Custom actions you created\n• Edits to built-in actions\n• Disabled actions (re-enables all)\n• All action menus (highlight, dictionary, quick actions, input dialogs, general, file browser), the QA Panel Utilities and the QS Panel Items\n\nKeeps: All settings, API keys, custom behaviors/domains, custom providers/models, gesture registrations, chat history."),
+                            help_text = _("Resets all action-related settings:\n• Custom actions you created\n• Edits to built-in actions\n• Disabled actions (re-enables all)\n• All action menus (highlight, dictionary, selection, quick actions, input dialogs, general, file browser), the QA Panel Utilities and the QS Panel Items\n\nKeeps: All settings, API keys, custom behaviors/domains, custom providers/models, gesture registrations, chat history."),
                             confirm = true,
-                            confirm_text = _("Reset all action settings?\n\nResets:\n• Custom actions you created\n• Edits to built-in actions\n• Disabled actions (re-enables all)\n• All action menus (highlight, dictionary, quick actions, input dialogs, general, file browser), the QA Panel Utilities and the QS Panel Items\n\nKeeps: All settings, API keys, custom behaviors/domains, custom providers/models, gesture registrations, chat history."),
+                            confirm_text = _("Reset all action settings?\n\nResets:\n• Custom actions you created\n• Edits to built-in actions\n• Disabled actions (re-enables all)\n• All action menus (highlight, dictionary, selection, quick actions, input dialogs, general, file browser), the QA Panel Utilities and the QS Panel Items\n\nKeeps: All settings, API keys, custom behaviors/domains, custom providers/models, gesture registrations, chat history."),
                             callback = "quickResetActions",
                         },
                         -- Quick: Fresh start
@@ -3035,6 +3521,11 @@ local SettingsSchema = {
                             text = _("Generate images from text. Codex uses your existing subscription sign-in. Generated images are automatically deleted after 7 days, when KOReader next runs its cleanup."),
                         },
                         {
+                            -- A list built when opened (main.lua
+                            -- imageProviderItems): these choices, the reader's
+                            -- custom providers that could draw (B845), then
+                            -- Another provider… (B851). `options` names the
+                            -- listed choices for the generated reference
                             id = "image_gen_provider",
                             type = "info",
                             text = _("Provider: OpenAI Subscription (Codex)"),
@@ -3094,7 +3585,7 @@ local SettingsSchema = {
                                 local f = plugin.settings:readSetting("features") or {}
                                 return T(_("Gemini model: %1"), imageModelLabel("gemini", f.image_gen_model_gemini))
                             end,
-                            help_text = _("Nano Banana 2.1 is Google's everyday image model; Flash Lite is the fastest and cheapest; 3 Pro gives the finest detail but is slower."),
+                            help_text = _("Nano Banana 3 is Google's everyday image model; Flash Lite is the fastest and cheapest; 3 Pro gives the finest detail but is slower. Nano Banana 2.1, the one before, stays listed."),
                             path = "features.image_gen_model_gemini",
                             default = "default",
                             options = imageModelOptions("gemini"),
@@ -3111,8 +3602,46 @@ local SettingsSchema = {
                                 local f = plugin.settings:readSetting("features") or {}
                                 return T(_("OpenRouter model: %1"), imageModelLabel("openrouter", f.image_gen_model_openrouter))
                             end,
-                            help_text = _("OpenRouter draws with many makers' models through one key. GPT Image 2.5 Flare is fast and the cheapest (about half a cent at Draft); Nano Banana 2.1 is Google's everyday model; FLUX 3 (Black Forest Labs, about 5 cents), its small model FLUX 3 Klein (about a cent, and quick) and Seedream 5.0 Flash (ByteDance, about 2 cents) are other makers'; Recraft v4.1 Flash (under a cent) leans to illustration.\n\nMore models… lists OpenRouter's whole image catalog. Shape and Detail adapt to what the picked model takes."),
+                            help_text = _("OpenRouter draws with many makers' models through one key. GPT Image 2.5 Flare is fast and the cheapest (about half a cent at Draft), GPT Image 2.6 Flare its newer sibling (about 2 cents); Nano Banana 3 is Google's everyday model (about 4 cents); FLUX 3.1 (Black Forest Labs, under a cent), its small model FLUX 3 Klein (about a cent, and quick) and Seedream 5.0 Flash (ByteDance, about 2 cents) are other makers'; Recraft v4.1 Flash (under a cent) leans to illustration. Nano Banana 2.1 and FLUX 3, the ones before, stay listed.\n\nMore models… lists OpenRouter's whole image catalog. Shape and Detail adapt to what the picked model takes."),
                             enabled_func = function(plugin) return imageRowsProvider(plugin) == "openrouter" end,
+                        },
+                        {
+                            -- Replicate's image model: the listed models or a
+                            -- typed owner/name ID. A submenu built when opened
+                            -- (main.lua replicateImageModelItems)
+                            id = "image_gen_model_replicate",
+                            type = "submenu",
+                            callback = "replicateImageModelItems",
+                            text_func = function(plugin)
+                                local f = plugin.settings:readSetting("features") or {}
+                                return T(_("Replicate model: %1"), imageModelLabel("replicate", f.image_gen_model_replicate))
+                            end,
+                            help_text = _("Replicate runs many makers' image models behind one API token. FLUX Schnell is the fastest; Nano Banana 2.1 is Google's; FLUX 3.1 Image is Black Forest Labs' newest (about 1.5 cents at Draft), FLUX.2 Pro the one before; Seedream 5 Lite is ByteDance's; GPT Image 2.6 Flare is OpenAI's fast model; Qwen Image 3 Pro is Alibaba's.\n\nEnter a model ID… takes any other model by its ID on Replicate (owner/name): it is sent the prompt and an aspect ratio only, and Detail does not apply to it. Shape and Detail adapt to what a listed model takes."),
+                            enabled_func = function(plugin) return imageRowsProvider(plugin) == "replicate" end,
+                            separator_func = function(plugin)
+                                -- the model rows end here unless the open provider's row follows
+                                return not imageOpenModelRowShown(plugin)
+                            end,
+                        },
+                        {
+                            -- An open provider's image model (a custom provider,
+                            -- B845 and PR #130; another provider of the reader's,
+                            -- B851): the id its server names it by, or none (the
+                            -- server's own). A submenu built when opened (main.lua
+                            -- customImageModelItems). Shown to a reader who has a
+                            -- custom provider that could draw or picked another
+                            -- provider.
+                            id = "image_gen_model_custom",
+                            type = "submenu",
+                            callback = "customImageModelItems",
+                            text_func = function(plugin)
+                                local pick, f = imageOpenProvider(plugin)
+                                return T(_("Other provider model: %1"), require("koassistant.images.image_options")
+                                    .customModelLabel(pick and f["image_gen_model_" .. pick]))
+                            end,
+                            help_text = _("The image model of a provider picked under Another provider…, or of a custom provider picked as Provider above, by the ID its server knows it by.\n\nServer default names no model, for a server that draws with its own (LocalAI). Most services need the ID."),
+                            visible_func = imageOpenModelRowShown,
+                            enabled_func = function(plugin) return imageOpenProvider(plugin) ~= nil end,
                             separator = true,
                         },
                         {
@@ -3134,7 +3663,7 @@ local SettingsSchema = {
                                 local f = plugin.settings:readSetting("features") or {}
                                 return T(_("Detail: %1"), optionText(IMAGE_DETAIL_OPTIONS, f.image_gen_detail or "draft"))
                             end,
-                            help_text = _("How much detail a picture gets, for every image provider. Draft is the fastest and cheapest; Best is the slowest and costs the most.\n\nOpenAI: quality low, medium or high (xhigh on the 2.5 models). xAI: grok-imagine-image-2.0 draws at low or medium quality, and Best at 2k. Gemini: Best draws at 2K, Draft and Standard at 1K, and at Draft Nano Banana 2.1 and Pro think as little as they can before drawing, which makes a picture faster.\n\nGrayed out while the model in use has a single setting (grok-imagine-image, Gemini Flash Lite)."),
+                            help_text = _("How much detail a picture gets, for every image provider. Draft is the fastest and cheapest; Best is the slowest and costs the most.\n\nOpenAI: quality low, medium or high (xhigh on the 2.5 models). xAI: grok-imagine-image-2.0 draws at low or medium quality, and Best at 2k. Gemini: Best draws at 2K, Draft and Standard at 1K, and at Draft Nano Banana 2.1 and Pro think as little as they can before drawing, which makes a picture faster. Replicate: Nano Banana 2.1 draws at 2K at Best and 1K otherwise, FLUX.2 Pro at 2 MP at Best and 1 MP otherwise, Seedream 5 Lite at 3K at Best and 2K otherwise, GPT Image 2.6 Flare at quality low, medium or high.\n\nGrayed out while the model in use has a single setting (grok-imagine-image, Gemini Flash Lite, and the Replicate models that take no such setting, a typed one included)."),
                             path = "features.image_gen_detail",
                             default = "draft",
                             options = IMAGE_DETAIL_OPTIONS,
@@ -3149,16 +3678,22 @@ local SettingsSchema = {
                             text = _("Write the prompt with AI"),
                             path = "features.image_gen_writer",
                             default = true,
-                            help_text = _("Before each picture, a text model (Prompt writer, below) writes the prompt the image model receives: from the passage, the text around it, the book's title and author, the book's Background, the X-Ray entries the passage names and your note, under rules that keep it to what the book says (and, with spoiler protection on, to nothing later than the passage).\n\nIt adds one text request (usually a fraction of a cent) and sends that material to your chat provider (or to the provider a global Fast tier pin names, with the fast model) as well. The viewer's caption and the gallery say who wrote the prompt and from what.\n\nOff: the passage goes to the image model framed as before."),
+                            help_text = _("Before each picture, a text model (Prompt writer, below) writes the prompt the image model receives: from the passage, the text around it, the book's title and author, the book's Background, the X-Ray entries the passage names and your note, under rules that keep it to what the book says (and, with spoiler protection on, to nothing later than the passage).\n\nIt adds one text request (usually a fraction of a cent) and sends that material to the provider of the Prompt writer's model as well: your chat provider, unless Prompt writer names a model of another one. The viewer's caption and the gallery say who wrote the prompt and from what.\n\nOff: the passage goes to the image model framed as before."),
                         },
                         {
+                            -- A submenu built when opened (main.lua
+                            -- imageWriterModelItems, B850): the chat model,
+                            -- the fast model, or a model of its own from the
+                            -- usual model list. `options` names the choices
+                            -- for the generated reference
                             id = "image_gen_writer_model",
-                            type = "radio",
+                            type = "submenu",
+                            callback = "imageWriterModelItems",
                             text_func = function(plugin)
                                 local f = plugin.settings:readSetting("features") or {}
-                                return T(_("Prompt writer: %1"), optionText(IMAGE_WRITER_MODEL_OPTIONS, f.image_gen_writer_model or "chat"))
+                                return T(_("Prompt writer: %1"), require("koassistant.images.image_options").writerModelLabel(f))
                             end,
-                            help_text = _("The model that writes the prompt when Write the prompt with AI is on.\n\nChat model (the default): the model you chat with. Fast model: your chat provider's fast model (or the one a global Fast tier pin names), quicker and cheaper but less careful with the writer's rules. A provider without a fast model uses the chat model either way."),
+                            help_text = _("The model that writes the prompt when Write the prompt with AI is on.\n\nChat model (the default): the model you chat with. Fast model: your chat provider's fast model (or the one a global Fast tier pin names), quicker and cheaper but less careful with the writer's rules. A provider without a fast model uses the chat model either way.\n\nAnother model…: any model of a provider you have set up, picked from your favorites, your recent picks or the full list. A larger model often writes a more detailed prompt. The material then goes to that model's provider."),
                             path = "features.image_gen_writer_model",
                             default = "chat",
                             options = IMAGE_WRITER_MODEL_OPTIONS,
@@ -3177,7 +3712,7 @@ local SettingsSchema = {
                                 local f = plugin.settings:readSetting("features") or {}
                                 return T(_("Style: %1"), require("koassistant.images.prompt_writer").styleLabel(f))
                             end,
-                            help_text = _("How pictures look, for every image provider: Book illustration (the default), Watercolor, Ink drawing, Pencil sketch, Woodcut, Photographic, Comic, Map or diagram, or Custom… (your own words, such as \"a 1920s travel poster\").\n\nThe prompt writer works it into the prompt; with the writer off it is one line at the end of the prompt."),
+                            help_text = _("How pictures look, for every image provider: Book illustration (the default), Watercolor, Ink drawing, Pencil sketch, Woodcut, Photographic, Film still, Comic, Storyboard, Map or diagram, or Custom… (your own words, such as \"a 1920s travel poster\").\n\nThe prompt writer works it into the prompt; with the writer off it is one line at the end of the prompt. Storyboard draws the passage as three or four panels in order."),
                             separator = true,
                         },
                         -- Prompt framing (2026-08-13): what surrounds the raw

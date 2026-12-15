@@ -1,6 +1,6 @@
 # Dictionary and Translation
 
-KOAssistant adds AI lookups to KOReader's dictionary and an AI translator for selected text and whole pages. This page covers the AI buttons in the dictionary popup, the dictionary bypass, the dictionary and translate windows, Translate Page, the Vocabulary builder, and the settings behind them.
+KOAssistant adds AI lookups to KOReader's dictionary and an AI translator for selected text and whole pages. Translate can also run on Google Translate, with no AI model ([Translate with Google instead of AI](#translate-with-google-instead-of-ai)). This page covers the AI buttons in the dictionary popup, the dictionary bypass, the dictionary and translate windows, Translate Page, the Vocabulary builder, and the settings behind them.
 
 ## How it works
 
@@ -14,7 +14,7 @@ When you select a word in a document, KOReader normally shows its dictionary pop
 > **Tip:** for the best results, duplicate a built-in dictionary action and tailor it to your language pair, give it a light model (for example Haiku) for speed, and make it your bypass action for one-tap lookups. See [Custom dictionary actions](#custom-dictionary-actions).
 
 - **No AI buttons in KOReader's dictionary popup:** turn off **Settings → Menus & Buttons → Show AI buttons**.
-- **Copy and Translate for text in dictionary results:** turn on **Settings → Menus & Buttons → Enhance text selection** (needs a KOReader restart). In KOReader's dictionary, Wikipedia and other viewers, a single word then opens the dictionary, and selecting several words, or long-pressing one word, opens a popup with Copy, Dictionary and Translate ([Chat Windows](Chat-Windows#selecting-text-in-a-window)).
+- **Copy and Translate for text in dictionary results:** turn on **Settings → Menus & Buttons → Enhance text selection** (it applies to the next window you open; the Setup Wizard asks about it once). In KOReader's dictionary, Wikipedia, footnote popups and other viewers, a single word then opens the dictionary, and selecting several words, or long-pressing one word, opens a popup with Copy, Dictionary, Translate and your quick actions ([Chat Windows](Chat-Windows#selecting-text-in-a-window)).
 
 ### X-Ray entries come first
 
@@ -37,6 +37,8 @@ With **Show AI buttons** on (the default), KOAssistant adds its dictionary actio
 - Dictionary, Quick Define and Deep Analysis answer in your dictionary language ([Dictionary settings](#dictionary-settings)). Dictionary and Quick Define are in the highlight menu by default too.
 - AI Wiki keeps its entry with the book: looking the same text up again reopens the saved entry, whose window has **Regenerate** and **Delete** ([Artifacts and Caching](Artifacts-and-Caching)).
 - You can also add **Switch model**, the model button: it goes first among the AI buttons, shows your model, and switches it without closing the popup. To run one lookup on another model, long-press the action instead.
+- **Chat (KOA)**, last of the buttons by default, is no action either: it opens the input window on the whole entry shown, to ask about it or run an action on it ([Chat Windows](Chat-Windows#chataction-on-selected-words)). KOReader's Wikipedia window has this button too, and none of the word's actions; on a full-page article it stands between Save as EPUB and Close.
+- After the actions comes **+Note**, which is no AI action: it keeps the dictionary's own definition as a note on the word ([keeping a definition](#keeping-a-definition-from-koreaders-dictionary)).
 
 ### Choosing the popup's buttons
 
@@ -44,20 +46,25 @@ With **Show AI buttons** on (the default), KOAssistant adds its dictionary actio
 - Or from **Settings → Actions & Prompts → Manage Actions**: hold an action, then tap **+ Dict. Popup**.
 - The manager only adds, removes and orders. The action the bypass runs is chosen separately, under **Settings → Dictionary Settings → Bypass Action** (Quick Define by default).
 - **Long-press** a KOAssistant button in the popup for the action's long-press menu: run it once another way (another model, no reasoning), remove it from the popup, edit or duplicate it. The popup stays open. See [Actions and Menus](Actions-and-Menus#the-action-hold-menu).
-- The buttons carry a "(KOA)" mark that tells them apart from KOReader's own; untick **Settings → Menus & Buttons → Show (KOA) on KOAssistant's buttons** to drop it (from the next lookup).
+- A button that could be taken for one of KOReader's own carries a "(KOA)" mark that tells them apart: **Dictionary (KOA)**, and **Chat (KOA)**, which stands among KOReader's own buttons. **Settings → Menus & Buttons → (KOA) Mark** (the row under Dictionary popup) keeps it only on those (as shipped), on every button, or on none (from the next lookup).
 - The AI buttons are left off Wikipedia result windows.
 
 ## Dictionary settings
 
-**Settings → Dictionary Settings** controls how lookups behave; which buttons the popup shows is set under **Settings → Menus & Buttons** (above). Every row with its default is on [Settings Reference](Settings-Reference#dictionary-settings).
+**Settings → Dictionary Settings** controls how lookups behave: the language first, then four groups, Starting a lookup, What is sent, The answer, Keeping. Which buttons the popup shows is set under **Settings → Menus & Buttons** (above). Every row with its default is on [Settings Reference](Settings-Reference#dictionary-settings).
 
-- **Response Language** (**Settings → Dictionary Settings → Response Language**): the language definitions are written in. By default it follows your translation language (the row reads "Response Language: (Follow Translation)"); it can follow your primary language instead, be one of your languages, or a language you type (**Custom...**). A book can have its own: Book Settings → Languages → Dictionary language. See [Languages](Languages#translation-and-dictionary-languages).
+- **Dictionary Language** (**Settings → Dictionary Settings → Dictionary Language**): the language definitions are written in. By default it follows your translation language (the row reads "Dictionary Language: Follow Translation (English)", with the language in use); it can follow your primary language instead, be one of your languages, or a language you type (**Custom...**). A book can have its own: Book Settings → Languages → Dictionary language. See [Languages](Languages#translation-and-dictionary-languages).
 - **Context Mode** and **Context Characters:** how much text around the word goes with a lookup ([Context mode](#context-mode)).
 - **Show Excerpt:** opens the answer with the passage around the word ([Show Excerpt](#show-excerpt)).
+- **Text Mode for Dictionary** (off): dictionary windows always use Plain Text, whatever your view mode ([Chat Windows](Chat-Windows#markdown-and-plain-text)).
+- **Show KOReader's Dictionary in the Minimal Popup** (off): the definitions of your KOReader dictionaries in the small popup beside the word, in place of KOReader's dictionary window. **Headword in the Popup** (Always) says when the dictionary's headword is written above a definition there ([below](#koreaders-dictionary-in-the-minimal-popup)).
+- **Auto-save Answers as Notes:** tick Quick Define or Dictionary and every such answer for a word you long-press is saved as a note on that word, with no tap. It is the same list as under **Settings → Saved Answers & Anki** ([saving answers automatically](Contexts-and-Chat#saving-answers-automatically)).
+- **Show +Note**, **Selecting Part of a Definition Saves It** and **Headword in the Note:** keeping a definition from KOReader's own dictionary ([Keeping a definition](#keeping-a-definition-from-koreaders-dictionary)).
 - **Disable Auto-save for Dictionary** (on): lookups stay out of your chat history unless you save them ([Saving lookups and translations](#saving-lookups-and-translations)).
-- **Copy Content** and **Note Content:** what the window's **Copy** and **+Note** take. **Definition only** by default; the other choices are Follow global setting, Ask every time, Full (metadata + chat), Question + Response and Everything (debug).
-- **Enable Streaming** (on): shows the answer as it is written.
-- **Bypass KOReader Dictionary**, **Bypass Action** and **Bypass: Follow Vocab Builder Auto-add:** the [dictionary bypass](#dictionary-bypass) and how it treats the [Vocabulary builder](#vocabulary-builder).
+- **Copy Content** and **Note Content:** what the window's **Copy** and **+Note** take. **Definition only** by default; the other choices are Follow global setting, Ask every time, Whole chat + metadata, Whole chat and Everything (debug). A definition saved as a note is shown with its formatting when you tap the highlighted word later ([Save to Note](Contexts-and-Chat#tapping-a-highlight-that-has-a-saved-answer)).
+- **Enable Streaming** (on): shows the answer as it is written. A lookup whose action is one of the [Minimal Popup](Chat-Windows#minimal-popup)'s (Quick Define is, by default) arrives whole while the popup is on, whatever this row says.
+- **Bypass KOReader Dictionary** and **Bypass Action:** the [dictionary bypass](#dictionary-bypass). **Short Selections as a Word** (the same row as in Highlight Settings) decides how many selected words still count as a word ([Dictionary bypass](#dictionary-bypass)).
+- **Bypass: Follow Vocab Builder Auto-add** (on, under Keeping): how the bypass treats the [Vocabulary builder](#vocabulary-builder).
 
 > **Tip:** try dictionary actions and context modes in the [request inspector](Advanced-Configuration-and-Development#the-request-inspector) on a computer to find what works best for your reading, and consider [custom dictionary actions](#custom-dictionary-actions) for your language pair.
 
@@ -66,6 +73,8 @@ With **Show AI buttons** on (the default), KOAssistant adds its dictionary actio
 **Settings → Dictionary Settings → Context Mode** sends the text around the word with a lookup: **None** (only the word), **Sentence** (the default: the sentence holding the word), **Paragraph** (more surrounding text) or **Characters** (a fixed number before and after the word, set by **Context Characters**: 100 by default, 20 to 500, active only in this mode). A book can have its own mode: Book Settings → Chat behavior → Dictionary context ([Book Settings and Book Hub](Book-Settings-and-Book-Hub#chat-behavior)).
 
 The **Ctx** button in the dictionary window turns context on or off for one lookup by running it again with or without the surrounding text ([The window's buttons](#the-windows-buttons)).
+
+**Words selected inside a window:** a dictionary action run from a window's selection menu (Quick Define on words of a footnote, of a looked-up entry, of an answer) gets the same thing, cut from that window's text: the sentence the words stand in, or what Context Mode says. A footnote's text follows "the text around what you tap"; text that needs your yes first (an X-Ray entry built from the book's text while that is on Ask) is asked for at the tap, and **Continue without** looks the words up alone ([Chat Windows](Chat-Windows#what-an-action-is-given-in-a-window)). A word you hold in a window with the dictionary bypass on gets its sentence the same way, and so does a word looked up from a window when you tap a KOAssistant button in KOReader's dictionary window; where the window holds the word more than once, the sentence is the one you touched.
 
 **Context off:**
 
@@ -95,19 +104,22 @@ Dictionary, Quick Define, Deep Analysis and Translate do not carry the [spoiler 
 
 With the bypass on, selecting a word skips KOReader's dictionary popup and runs your chosen AI action at once. The Bypass Action row names your own actions too. If the action a bypass points at was deleted, KOReader's own dictionary (or the highlight menu) opens, with a one-time notice, until you pick another; deleting an action clears a bypass that pointed at it.
 
+Something held that has no letter in it (a number, a verse or footnote mark, a lone symbol) is left to KOReader's own lookup: a dictionary action has nothing to define there, and a plugin that answers such a hold with a window of its own keeps doing so. A lookup another plugin starts itself is never the bypass's either.
+
 1. **Settings → Dictionary Settings → Bypass KOReader Dictionary**: on.
 2. **Settings → Dictionary Settings → Bypass Action**: choose the action (Quick Define by default).
 
-**KOReader's dictionary stays one step away.** Keep your finger on the word a few seconds longer (KOReader's very long press): KOReader's highlight menu opens, and its own **Dictionary** row opens KOReader's dictionary for that word, with the bypass still on. **Dictionary (KOA)** in the same menu is KOAssistant's action. A word you tap in the Vocabulary builder's review list also opens in KOReader's dictionary, where the builder's **Forgot** and **Got it** buttons are.
+**KOReader's dictionary stays one step away.** From an AI answer, **Open KOReader's dictionary** opens KOReader's own dictionary window for the same word, with the bypass still on and nothing sent to the AI. The row is in three places: the long-press of the [Minimal Popup](Chat-Windows#minimal-popup)'s **+** (or tick), the menu of a saved answer you tapped on the page ([the note's menu](Contexts-and-Chat#tapping-a-highlight-that-has-a-saved-answer)), and the list behind the action's name in a dictionary window. The answer you came from stays open underneath. Or go there straight from the page: keep your finger on the word a few seconds longer (KOReader's very long press), KOReader's highlight menu opens, and its own **Dictionary** row opens KOReader's dictionary for that word. **Dictionary (KOA)** in the same menu is KOAssistant's action. A word you tap in the Vocabulary builder's review list also opens in KOReader's dictionary, where the builder's **Forgot** and **Got it** buttons are.
 
 Any highlight action, built-in or custom, can be the bypass action. Quick Define is the default because it is fast; switch to the full **Dictionary** action when you want etymology and synonyms, or point the bypass at a lightweight action of your own.
 
 > **Tip:** set the bypass action to **Look up in X-Ray**. A tapped word the X-Ray knows then opens its entry (or a list of entries when it matches only part of their names), and any other word, like every word in a book without an X-Ray, falls through to KOReader's normal dictionary.
 
 - **Quick switching:** assign **KOAssistant: Toggle Dictionary Bypass** to a gesture ([Setup, Gestures and Panels](Setup-Gestures-and-Panels#gesture-toggles)); a brief notification confirms the new state. The Quick Settings panel has the same switch as its **D.Bypass** tile; hold the tile to pick the bypass action.
-- **Where the answer appears:** short bypass answers land in the [Minimal Popup](Chat-Windows#minimal-popup), next to the word or in a panel at the foot of the screen by its Popup Style (Quick Define is one of its actions by default: **Settings → Minimal Popup → Actions Using Minimal Popup**). Longer answers, and lookups started from KOReader's own dictionary window, open the compact dictionary window. Deep Analysis uses the full-size dictionary window ([Dictionary windows](#dictionary-windows)).
-- **Words inside windows:** a single word you select inside a KOAssistant window (chat, artifact, X-Ray browser, quiz), or inside KOReader's own viewers with Enhance text selection on, goes through the bypass too. Such lookups carry no context from the book, so **Ctx** is grayed out.
-- **Single words run the highlight bypass instead?** KOReader's **Dictionary on single word selection** must be on: see [Troubleshooting](Troubleshooting#bypass-or-highlight-menu-actions-do-not-appear).
+- **Where the answer appears:** short bypass answers land in the [Minimal Popup](Chat-Windows#minimal-popup), next to the word or in a panel at the foot of the screen by its Popup Style (Quick Define is one of its actions by default: **Settings → Minimal Popup → Actions Using Minimal Popup**). Longer answers under When it fits, and lookups started from the buttons of KOReader's own dictionary window, open the compact dictionary window. Deep Analysis uses the full-size dictionary window ([Dictionary windows](#dictionary-windows)).
+- **Words inside windows:** a single word you select inside a KOAssistant window (chat, artifact, X-Ray browser, quiz), or inside KOReader's own viewers with Enhance text selection on, goes through the bypass too, and a short answer comes in the Minimal Popup beside the word, in that window. Such lookups carry no context from the book, so **Ctx** is grayed out.
+- **Whatever KOReader's long-press settings say:** with the bypass on, a word you hold runs the bypass action, also when you turned KOReader's **Dictionary on single word selection** off (which otherwise makes a held word selected text). Turn the bypass off and KOReader does its own thing with the word again; nothing of KOReader's is changed. The one exception is KOReader's long-press action **Do nothing**, under which no long-press starts anything: see [Troubleshooting](Troubleshooting#bypass-or-highlight-menu-actions-do-not-appear).
+- **Two or three words as one lookup:** KOReader looks up a word you hold in place; anything you drag over is a selection, even one word. **Settings → Highlight Settings → Short Selections as a Word** (Off by default; up to 2, 3, 4 or 5 words) sends a selection of up to that many words where a held word goes: to KOReader's dictionary, or to the bypass action when the bypass is on. Useful for phrases such as "give up" or "se rendre compte". Longer selections open the highlight menu, or run the [highlight bypass](Setup-Gestures-and-Panels#highlight-bypass), as before. The same number counts for text you select inside KOAssistant's windows. In the book it applies whatever KOReader's own long-press action is set to; a very long press still opens the highlight menu. The same row is in **Settings → Dictionary Settings**, under Starting a lookup.
 
 The highlight bypass does the same for text selections, running an action (Translate by default) instead of opening the highlight menu: see [Setup, Gestures and Panels](Setup-Gestures-and-Panels#highlight-bypass).
 
@@ -120,7 +132,7 @@ Dictionary actions open in one of these views, set per action in its editor (the
 - **Standard:** the full chat window with all its buttons (reply, save, tag, pin, export and the rest) and no dictionary buttons ([Chat Windows](Chat-Windows)).
 - **Translate:** the [translate window](#the-translate-window).
 
-An action in the [Minimal Popup](Chat-Windows#minimal-popup) list opens there first; the view above applies when you expand the popup or the answer does not fit.
+An action in the [Minimal Popup](Chat-Windows#minimal-popup) list opens there first; the view above applies when you expand the popup (or, with the popup set to When it fits, when the answer does not fit).
 
 ### The window's buttons
 
@@ -133,13 +145,13 @@ Both dictionary windows share two rows of buttons:
 |---|---|
 | **MD ON** / **TXT ON** | Switches between Markdown and Plain Text ("MD ON" while Markdown is active). Long-press for the display options ([Chat Windows](Chat-Windows#markdown-and-plain-text)) |
 | **Copy** | Copies what **Copy Content** names (the definition only, by default). Long-press to choose this time |
-| **+Note** | Saves the answer as a KOReader note attached to the looked-up word (the highlight stays on the word). Grayed out when the word's position is not known, as for a word looked up inside another window |
+| **+Note** | Saves the answer at once as a KOReader note attached to the looked-up word (the highlight stays on the word; a word that is already highlighted keeps its one highlight and gets the note). Long-press to choose the note's content this time, or to edit it first. Grayed out when the word's position is not known, as for a word looked up inside another window |
 | **Wiki** | Looks the word up through KOReader's Wikipedia lookup |
 | **+Vocab** | Adds the word to KOReader's Vocabulary builder; the button then reads **Added**, grayed out ([Vocabulary builder](#vocabulary-builder)) |
 | **→ Chat** | Opens the answer in the full chat window, with every option (continue the conversation, save, export and the rest) |
 | **Language** | Runs the lookup again in another language, picked from your languages. The window closes and a new one opens with the result; your setting stays as it is |
 | **Ctx: ON** / **Ctx: OFF** | Runs the lookup again with or without the surrounding text. A lookup done without context (mode None) can turn it on for a context-aware definition (Sentence); one done with context can drop it for a plain definition. Not sticky: the next lookup follows your setting again. Grayed out for words looked up inside a window rather than the book |
-| **The action's name** | Shows the current action; tap to switch to another action of the dictionary popup (directly when there is only one other, otherwise from a list). AI Wiki, Look up in X-Ray and Switch model are not offered here |
+| **The action's name** | Shows the current action; tap for a list under the button: the other actions of the dictionary popup, to run the lookup again with one of them, and **Open KOReader's dictionary**, which opens KOReader's own dictionary for the word over this window. AI Wiki, Look up in X-Ray and Switch model are not offered here |
 | **Close** | Closes the window. Long-press to close everything down to the page at once (dictionary windows and the highlight menu too) |
 
 The gear menu of both windows has **Show Excerpt** ([Show Excerpt](#show-excerpt)); the full-size window also has **Window Size** ([Chat Windows](Chat-Windows#window-size-and-rotation)). For right-to-left dictionary languages both windows lay mixed entries out correctly ([Right-to-left languages](#right-to-left-languages)).
@@ -148,7 +160,7 @@ The gear menu of both windows has **Show Excerpt** ([Show Excerpt](#show-excerpt
 
 ### The translate window
 
-Every translation action (Translate from the highlight menu, the highlight bypass with Translate, [Translate Page](#translate-page)) opens the **translate window** (Translate View), a minimal window built for translations. Short translations from a highlight can land in the [Minimal Popup](Chat-Windows#minimal-popup) first; tapping it opens the translate window.
+Every translation action (Translate from the highlight menu, the highlight bypass with Translate, [Translate Page](#translate-page)) opens the **translate window** (Translate View), a minimal window built for translations. A translation of a highlight lands in the [Minimal Popup](Chat-Windows#minimal-popup) first while that is on (a long one scrolls there); tapping it opens the translate window.
 
 - **Row 1:** MD ON / TXT ON, Copy, Save to Note
 - **Row 2:** → Chat, Show Original / Hide Original, Language, Close
@@ -157,8 +169,8 @@ Every translation action (Translate from the highlight menu, the highlight bypas
 |---|---|
 | **MD ON** / **TXT ON** | Switches between Markdown and Plain Text |
 | **Copy** | Copies what **Copy Content** names (the translation only, by default). Long-press to choose this time |
-| **Save to Note** | Saves the translation as a note on your highlight: the translate window closes and KOReader's note editor opens with the translation filled in. Long-press to choose the note's content this time. Grayed out when the text did not come from a highlight (Translate Page) |
-| **→ Chat** | Opens the full chat window with every option (continue the conversation, save and the rest) |
+| **Save to Note** | Saves the translation at once as a note on your highlight and closes the translate window; a short notice says it is saved. A passage that is already highlighted keeps its one highlight and gets the note. Long-press to choose the note's content this time, or pick **Edit before saving…** for KOReader's note editor. Grayed out when the text did not come from a highlight (Translate Page) |
+| **→ Chat** | Opens the full chat window with every option (continue the conversation, save and the rest). After a Google translation this button reads **With AI** and translates the same text again with your AI model ([Translate with Google instead of AI](#translate-with-google-instead-of-ai)) |
 | **Show Original** / **Hide Original** | Shows or hides the text you translated |
 | **Language** | Runs the translation again into another of your languages; your setting stays as it is |
 | **Close** | Closes the window. Long-press to close everything down to the page |
@@ -169,22 +181,72 @@ Translations are not auto-saved by default: like dictionary lookups, they are me
 
 ### Translate settings
 
-**Settings → Translate Settings** sets the target language and shapes the translate window. Every row with its default is on [Settings Reference](Settings-Reference#translate-settings).
+**Settings → Translate Settings** sets who translates, the language, and the translate window: four groups, Translator and language, What is sent, The answer, Keeping. Every row with its default is on [Settings Reference](Settings-Reference#translate-settings).
 
-- **Target language:** with **Translate to Primary Language** on (the default), translations go into your primary language. Turn it off to choose another under **Settings → Translate Settings → Translation Target**: one of your languages, or one you type (**Custom...**). A book can have its own target: Book Settings → Languages → Translation language ([Languages](Languages#per-book)).
+- **Translate With:** **AI model** (the default) or **Google Translate (no AI)**. See [Translate with Google instead of AI](#translate-with-google-instead-of-ai).
+- **Translation Language:** translations go into your primary language until you pick another one under **Settings → Translate Settings → Translation Language**: one of your languages, or one you type (**Custom...**); **Follow Primary**, the list's first row, goes back. A book can have its own target: Book Settings → Languages → Translation language ([Languages](Languages#per-book)).
+- **Take Over KOReader's Translate** (off): shows the translations of KOReader's own Translate in KOAssistant's popup and window. Also on the Translate tile's panel (below). See [KOReader's own Translate in KOAssistant's windows](#koreaders-own-translate-in-koassistants-windows).
 - **Disable Auto-Save for Translate** (on): translations are not saved unless you save them through **→ Chat**.
-- **Enable Streaming** (on): shows the translation as it is written.
-- **Include Surrounding Context** (off): sends the text around the highlight with the translation, so the AI can resolve pronouns, tone and ambiguous words. It uses the mode of **Settings → Highlight Settings → Surrounding Context**, or a sentence when that is off. It never applies to full-page translation.
-- **Copy Content** and **Note Content:** what **Copy** and **Save to Note** take. **Translation only** by default; the other choices are Follow global setting, Ask every time (a picker each time, also when inherited from the global setting), Full (metadata + chat), Question + Response and Everything (debug).
+- **Enable Streaming** (on): shows the translation as it is written. A translation of selected text arrives whole while Translate is one of the [Minimal Popup](Chat-Windows#minimal-popup)'s actions and the popup is on, whatever this row says (also when the popup is set to When it fits and the answer is too long for it, so that the translate window opens); the row counts for Translate Page, and for selected text once the popup is off or Translate is taken off its list.
+- **Include Surrounding Context** (off): sends the text around the highlight with the translation, so the AI can resolve pronouns, tone and ambiguous words. It uses the mode of **Settings → Highlight Settings → Surrounding Context**, or a sentence when that is off. For words you select inside a window (a footnote, a looked-up entry, an answer) it sends that window's text, as much as **Settings → Menus & Buttons → Text Sent Along from a Window** says ([what an action is given in a window](Chat-Windows#what-an-action-is-given-in-a-window)). It never applies to full-page translation, nor to a translation by Google Translate.
+- **Copy Content** and **Note Content:** what **Copy** and **Save to Note** take. **Translation only** by default; the other choices are Follow global setting, Ask every time (a picker each time, also when inherited from the global setting), Whole chat + metadata, Whole chat and Everything (debug). A saved translation shows in the Minimal Popup again when you tap the highlighted passage later ([Save to Note](Contexts-and-Chat#tapping-a-highlight-that-has-a-saved-answer)).
+- **Auto-save Translations as Notes** (off): every translation of text you select is saved automatically as a note on that text, with no tap. It is the same switch as Translate under **Settings → Saved Answers & Anki → Auto-save Answers as Notes** ([saving answers automatically](Contexts-and-Chat#saving-answers-automatically)).
+- **For Anki:** the translations and definitions you saved in a book can be written as a file Anki imports, one card per highlight: the book's Book Hub, its ☰ menu, **Export saved answers for Anki** ([Export saved answers for Anki](Conversations-Notebooks-and-Export#export-saved-answers-for-anki)).
 - **Original text:** **Original Text** decides whether the text you translated shows above the translation: **Hide Long** (the default; hidden when longer than **Long Text Threshold**, 280 characters by default), **Always Hide**, **Never Hide**, or **Follow Global**, which uses the quote settings of **Settings → Display Settings → Highlights** ([Chat Windows](Chat-Windows#quotes)). **Hide for Full Page Translate** (on) always hides it for Translate Page, whatever the other rows say. **Show Original** in the window changes it for one translation.
+
+**What you change most, at hand:** hold the **Translate** tile of the [Quick Settings panel](Setup-Gestures-and-Panels#quick-settings) for a short panel (who translates, the language, Take Over KOReader's Translate, the text around the selection, saving translations as notes), and the **Dictionary** tile for the dictionary's (the language, the bypass and its action, short selections, the context, saving answers as notes). **All Settings…** in either opens the full screen.
+
+### Translate with Google instead of AI
+
+**Settings → Translate Settings → Translate With** chooses who translates when you use Translate (KOA), Translate Page, a bypass set to Translate, or the **Translate** row you get when you select text inside a KOAssistant window:
+
+- **AI model** (the default): your AI provider, as you set Translate up.
+- **Google Translate (no AI):** the free service KOReader's own Translate button uses. It needs no AI provider and no key.
+
+Google Translate is fast and gives the same result every time. An AI model reads context, tone and idiom better.
+
+- **What is sent:** only the text you translate and the two languages (Google works out the language of the text itself). No prompt, no book title, no text around your selection, no key. It goes to the server KOReader's own translator is set to, and like any web request it carries the app's name and version.
+- **Where the answer shows:** in the same [Minimal Popup](Chat-Windows#minimal-popup) or translate window as a model's, with the same **+** to keep it, **Save to Note**, automatic saving and export for Anki. A saved translation's menu, and the Anki file's Model column, say **Google Translate**.
+- **While it waits:** a small "Translating…" notice in the corner of the screen, for a selection and for a whole page, so the page stays readable. A tap, a key press or a swipe cancels.
+- **The same text with AI:** in the translate window, the first button of the second row reads **With AI** in place of → Chat. In the Minimal Popup, long-press the **+** and pick **Translate again with AI**. No AI model has seen the text, so there is no chat to continue; this is the way to one.
+- **For one translation:** long-press **Translate (KOA)** in the highlight menu. It offers **With AI** or **With Google Translate**, whichever is not your setting ([Actions and Menus](Actions-and-Menus#the-action-hold-menu)).
+- **For one book:** Book Settings → Languages → **Translate with** ([Languages](Languages#per-book)).
+- **When it cannot translate:** if Google cannot be reached, refuses (too many translations in a short time), or has no translation for your language (Norwegian Nynorsk, Ancient Greek and Biblical Hebrew among the listed ones), a message says so and offers **Translate with AI**.
+- **Words you type along with Translate** in the input dialog are an instruction, so that translation goes to the AI model.
+- **Your own translating actions** are prompts for a model and stay with the AI model whatever this setting says.
+- **A PDF or DjVu page** comes as its printed lines; they are joined before Google translates them, so sentences are translated whole.
+
+### KOReader's own Translate in KOAssistant's windows
+
+KOReader has a Translate of its own, which uses Google Translate and opens KOReader's translation window. It has three doors in a book:
+
+- the **Translate** button of the highlight menu, beside **Translate (KOA)**;
+- the long-press action **Translate** (KOReader's gear menu → Taps and gestures → Long-press on text), which translates whatever you select with no menu;
+- **Translate current page** (KOReader's menu and its gesture).
+
+**Settings → Translate Settings → Take Over KOReader's Translate** (off by default) makes all three answer in KOAssistant's [Minimal Popup](Chat-Windows#minimal-popup) or translate window instead:
+
+- **What you gain:** the popup beside the text you selected, the **+** that keeps the translation as a note with one tap, **Save to Note**, automatic saving, export for Anki, and the popup again when you tap the kept passage later.
+- **Who translates:** still Google Translate, whatever **Translate With** says. So the two buttons can be two translators: **Translate** asks Google, **Translate (KOA)** asks your AI model. **With AI** in the window and **Translate again with AI** on the popup's **+** work as after any Google translation.
+- **The language:** KOAssistant's **Translation Language** (and a book's own), not the **Translate to** language of KOReader's translation settings. Google works out the language of the text itself.
+- **No restart:** the switch works from the next translation, and turning it off gives KOReader's own window back.
+- **Translate current page** then behaves as [Translate Page](#translate-page) does, the question before a page is sent included.
+
+What stays KOReader's:
+
+- **The Translate button in KOReader's dictionary window.** KOReader shows none there unless you add it (KOReader 2026.07 and later: under the magnifier tab of KOReader's top menu, its settings row, then Dictionary settings → Customize buttons), and the box behind the pencil beside the headword has one too. Both translate the word, in KOReader's window.
+- **A selection on a scanned page**, which KOReader reads with its own text recognition.
+- **Alternate translations and a definition.** For a single word KOReader's window lists them under the translation; KOAssistant's popup shows the translation alone. With the switch off you have KOReader's window again.
 
 ### Translate Page
 
-**KOAssistant: Translate Page** translates all the text on the page you see: it extracts the visible page's text, sends it to the Translate action, and opens the result in the translate window. It works with PDF, EPUB, DjVu and the other document formats KOReader opens.
+**KOAssistant: Translate Page** translates all the text on the page you see: it extracts the visible page's text, sends it to the Translate action, and opens the result in the translate window. It is the Translate action as you have set it up: a model, a behavior or a temperature you gave Translate in the action editor counts for the page too, and for the **Translate** row you get when you select text inside a KOAssistant window. It works with PDF, EPUB, DjVu and the other document formats KOReader opens.
 
 - Run it from a gesture (reader only; the gesture can be bound on **Settings → Gestures**) or from the **Translate Page** button of the Quick Actions panel ([Setup, Gestures and Panels](Setup-Gestures-and-Panels)).
 - The original text is hidden (**Hide for Full Page Translate**, on by default).
 - No surrounding context is added, the Minimal Popup is never used, and **Save to Note** is grayed out, since there is no highlight.
+- KOReader's own **Translate current page** opens this window too, with Google, once **Take Over KOReader's Translate** is on ([above](#koreaders-own-translate-in-koassistants-windows)).
+- With **Translate With** on Google Translate the page goes to Google. The page is "the text around what you tap" ([Privacy and Data](Privacy-and-Data)): if you have that on Ask, the question names Google Translate, and **With AI** in the window asks again for your AI provider before the page goes there.
 - Good for academic reading and foreign-language texts.
 
 ## Language indicators
@@ -194,7 +256,7 @@ The dictionary and translation languages can follow other settings. On the [Quic
 - `↵` = following your primary language (for example "Translate: English ↵")
 - `↵T` = following your translation language (for example "Dictionary: English ↵T")
 
-A book's own language shows "(book)" instead. In the Settings menu the rows say it in words: "Response Language: (Follow Translation)" or "(Follow Primary)". How the languages work together: [Languages](Languages#translation-and-dictionary-languages).
+A book's own language shows "(book)" instead. In the Settings menu the rows say it in words: "Translation Language: Follow Primary (English)", "Dictionary Language: Follow Translation (English)" or "Follow Primary (English)". How the languages work together: [Languages](Languages#translation-and-dictionary-languages).
 
 ## Right-to-left languages
 
@@ -242,9 +304,35 @@ A duplicate keeps the original's view mode and its model and reasoning settings.
 The dictionary windows (compact and full-size, from the bypass and from the popup's actions) work with KOReader's Vocabulary builder:
 
 - **Auto add on** (KOReader's Vocabulary builder has **Auto add new words** on): a word you look up through the dictionary bypass is added for you, and the window's button reads **Added**, grayed out. A word looked up from KOReader's dictionary popup is handled by KOReader itself, and the button shows the same state.
-- **Auto add off:** the window shows **+Vocab** to add the looked-up word by hand. The word is stored as KOReader's own lookups store it, the punctuation around the selection removed; both need the Vocabulary builder plugin enabled.
+- **Auto add off:** the window shows **+Vocab** to add the looked-up word by hand. When the answer came in the [Minimal Popup](Chat-Windows#minimal-popup), long-press its **+**: **Add to vocabulary builder** is in that list. The word is stored as KOReader's own lookups store it, the punctuation around the selection removed; both need the Vocabulary builder plugin enabled.
+
+**What the builder keeps:** the word, its book and, with its own **Save context** on, the sentence around the word (for a word the bypass adds and for a word you add by hand too, when it was looked up in the book). It keeps no definition: at review it looks the word up in whatever dictionaries are installed then, so an AI answer never shows there. To keep a definition or an AI answer with the word, save it as the word's note ([Saving lookups and translations](#saving-lookups-and-translations)).
 
 **Settings → Dictionary Settings → Bypass: Follow Vocab Builder Auto-add** (on by default) decides whether the bypass follows KOReader's auto-add. Turn it off if you use the bypass to analyze words you already know and do not want them added; **+Vocab** still adds a word by hand.
+
+## Keeping a definition from KOReader's dictionary
+
+A definition from the dictionaries you installed in KOReader can be kept as a note on the word, the way an AI answer is kept ([Save to Note](Contexts-and-Chat#save-to-note)). No AI is used.
+
+- **+Note** on KOReader's dictionary popup saves the definition on screen as the note of the word you looked up, and closes the popup. The word gets one highlight; look the same word up again and the next definition joins the same note. The button shows for a word looked up in a book, when the dictionary found something, also when you came from an AI answer through **Open KOReader's dictionary**: the definition is then kept on that same word, under the AI answer if you saved one. **Settings → Menus & Buttons → Show +Note** turns it off (the same switch is in **Settings → Dictionary Settings**, under Keeping).
+- **A part of a definition:** select the words you want inside the definition. With **Settings → Dictionary Settings → Selecting Part of a Definition Saves It** on (off by default), that part is saved at once as the word's note, in the entry's own words and paragraphs, and the popup closes; this takes the place of KOReader's own lookup of the selected text there. With **Enhance text selection** on instead, the selection popup has **Save Selection to Note**. The same row is in the selection popup of KOAssistant's own dictionary and translate windows, and of the Minimal Popup, so you can keep three words of an AI answer too.
+- **A word looked up inside a definition:** hold a word in a definition and KOReader opens a second dictionary popup for it. **+Note** shows there too (and a selected part is saved there the same way): that definition is added to the note of the word you started from, under what the note already holds, with the other word in bold above it so you can tell the definitions apart. Every save adds to the note; nothing is replaced, and the same text is not written twice. The popups close after a save; to add another definition, look the word up again.
+- **The headword:** a dictionary lists a word under its headword, "sow" for "sowed". The highlight is the word as the book prints it, so the headword is written above the definition in the note, in bold, when it is not the word in the book. **Settings → Dictionary Settings → Headword in the Note** has **When it differs** (the default), **Always** and **Never**. It is not written twice: not above a definition that starts with its headword, and not above a second part of the same entry. In the [file for Anki](Conversations-Notebooks-and-Export#export-saved-answers-for-anki) the headword is never part of the Back; it has a column of its own.
+- **Later:** tap the highlighted word and the note shows in the Minimal Popup, with the dictionary's name in its menu ([tapping a highlight](Contexts-and-Chat#tapping-a-highlight-that-has-a-saved-answer)). Such notes are KOReader's own highlight notes, and they go into the [file for Anki](Conversations-Notebooks-and-Export#export-saved-answers-for-anki) with your other dictionary answers.
+
+## KOReader's dictionary in the Minimal Popup
+
+**Settings → Dictionary Settings → Show KOReader's Dictionary in the Minimal Popup** (off by default; the same switch is in **Settings → Minimal Popup**) shows the definitions of the dictionaries you installed in KOReader in the [Minimal Popup](Chat-Windows#minimal-popup), beside the word you held, in place of KOReader's dictionary window. No AI is used and nothing is sent.
+
+- **What it shows:** each definition as KOReader's own window shows it, with the dictionary's own formatting (bold, italics, lists, its line breaks and its own stylesheet), in the popup's font size; a short definition gets a small box. The headword is in bold above it, as KOReader's window shows it. **Settings → Dictionary Settings → Headword in the Popup** has **Always** (the default), **When it differs** (only when the headword is not the word you held, as in a note) and **Never**. It is not written twice above a definition that starts with it.
+- **Several dictionaries:** the count stands between two arrows at the bottom of the popup (‹ 1 / 3 ›). Tap an arrow, or swipe left or right on the popup, as in KOReader's window; after the last comes the first again.
+- **Tap the popup** and KOReader's dictionary window opens for the same word, at the definition you were reading, with all its buttons (Highlight, +Note, Wikipedia and the rest).
+- **Tap outside**, or press Back, to close it; the word is no longer marked.
+- **The +** keeps the definition shown as the word's note, as **+Note** does ([Keeping a definition](#keeping-a-definition-from-koreaders-dictionary)): it turns into a tick and the popup stays. Tap the tick to take it out again. Long-press the **+** for **Open KOReader's dictionary**, **Add to vocabulary builder** (when KOReader has not added the word already), your **Bypass Action** on the word (Quick Define by default, which asks the AI) and the popup's font size. A word looked up from a window rather than the page has no **+**: tap the popup for KOReader's window.
+- **A word inside a definition:** hold it and its definitions open in a second popup beside it, over the first. What you keep there goes on the word you started from, as in KOReader's window. Close it and the first one is back.
+- **Where KOReader's window opens as before:** Wikipedia, a word with no definition (KOReader's window then offers a fuzzy search and Wikipedia), a word you look up inside KOReader's own dictionary window, the dictionary search from the menu, and the word under review in the Vocabulary builder.
+- **With other plugins:** a plugin that changes what KOReader's dictionary shows (one that keeps only the entry for the place you are reading, say) does so in the popup too. A lookup such a plugin opens in a window of its own, with its own buttons, stays in that window.
+- **With the [dictionary bypass](#dictionary-bypass) on**, a long-press runs the Bypass Action instead, and this switch has nothing to show. An exact X-Ray name still opens its X-Ray entry first.
 
 ## Saving lookups and translations
 

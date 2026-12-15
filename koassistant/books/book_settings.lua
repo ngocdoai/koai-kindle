@@ -592,6 +592,64 @@ function BookSettings.getBackground(doc_settings)
     return v
 end
 
+-- Per-book image style (#132): how this book's pictures look, in place of the
+-- global Style (Settings → Advanced → Image Generation → Style) for every
+-- picture of the book, new or drawn again. One string: a listed style by its
+-- value ("woodcut"), or the reader's own words ("a 1970s science-fiction
+-- paperback painting"). Unset, the book follows its group's, then the global
+-- Style. A group can hold one (GroupSettings).
+BookSettings.KEY_IMAGE_STYLE = "koassistant_book_image_style"
+
+--- This book's image style as stored (its own, or the group's it follows):
+--- one line, trimmed and capped as a typed style is (PromptWriter.cleanStyle).
+-- @return string|nil nil when unset or blank (never an empty string)
+function BookSettings.getImageStyle(doc_settings)
+    doc_settings = BookStore.wrap(doc_settings)
+    return require("koassistant.images.prompt_writer").cleanStyle(
+        doc_settings and doc_settings:readSetting(BookSettings.KEY_IMAGE_STYLE))
+end
+
+--- That style as the two settings a picture's request reads (image_gen_style,
+--- image_gen_style_custom): a listed style's value, or "custom" with the
+--- reader's words. nil when the book has none.
+-- @return string|nil style, string|nil custom
+function BookSettings.imageStyleOf(doc_settings)
+    local stored = BookSettings.getImageStyle(doc_settings)
+    if not stored then return nil end
+    if require("koassistant.images.prompt_writer").listedStyle(stored) then return stored end
+    return "custom", stored
+end
+
+--- The global Style as a value: a listed style's, "custom" while its words
+--- are there, the default otherwise (PromptWriter.styleText's own rule).
+function BookSettings.globalImageStyle(features)
+    local PromptWriter = require("koassistant.images.prompt_writer")
+    local pick = type(features) == "table" and features.image_gen_style or nil
+    if pick == "custom" and PromptWriter.cleanStyle(features.image_gen_style_custom) then return "custom" end
+    if pick ~= "custom" and PromptWriter.listedStyle(pick) then return pick end
+    return PromptWriter.DEFAULT_STYLE
+end
+
+--- A style value in words, for a row: a listed style's name, the global
+--- Custom with its words ("Custom (a poster)"), or a book's or a group's own
+--- words, cut short.
+-- @param value string|nil a stored book or group value, or the global one
+-- @param features table|nil the saved features (the global Custom's words)
+function BookSettings.imageStyleLabel(value, features)
+    local PromptWriter = require("koassistant.images.prompt_writer")
+    local listed = PromptWriter.listedStyle(value)
+    if listed then return listed.text end
+    if value == nil or value == "custom" then
+        return PromptWriter.styleLabel({ image_gen_style = value,
+            image_gen_style_custom = type(features) == "table" and features.image_gen_style_custom or nil })
+    end
+    local words = PromptWriter.cleanStyle(value) or tostring(value)
+    if #words > 28 then
+        words = require("koassistant.request.attachments").truncate(words, 28, "head") .. "…"
+    end
+    return words
+end
+
 -- Per-book web-search override (true | false | nil = follow global).
 BookSettings.KEY_WEB_SEARCH = "koassistant_book_web_search"
 
@@ -719,9 +777,10 @@ BookSettings.KEY_DICTIONARY_CONTEXT = "koassistant_book_dictionary_context"
 local VALID_CONTEXT_MODES = { none = true, sentence = true, paragraph = true, characters = true }
 
 --- Resolve the effective ambient surrounding-context mode for highlight requests:
--- per-book override > global highlight_context_mode > "none" (the schema default —
--- ambient is opt-in; matches the check-pattern rule). Pure. Unknown stored values
--- fall through so a corrupt sidecar value can't wedge the feature.
+-- per-book override > global highlight_context_mode > the shipped value
+-- (Constants.DEFAULT_HIGHLIGHT_CONTEXT_MODE, the schema's default: the sentence
+-- since B876, "none" before). Pure. Unknown stored values fall through so a
+-- corrupt sidecar value can't wedge the feature.
 -- @return "none" | "sentence" | "paragraph" | "characters"
 function BookSettings.resolveHighlightContext(doc_settings, features)
     doc_settings = BookStore.wrap(doc_settings)
@@ -729,7 +788,7 @@ function BookSettings.resolveHighlightContext(doc_settings, features)
     if VALID_CONTEXT_MODES[per_book] then return per_book end
     local global = features and features.highlight_context_mode
     if VALID_CONTEXT_MODES[global] then return global end
-    return "none"
+    return require("koassistant.core.constants").DEFAULT_HIGHLIGHT_CONTEXT_MODE
 end
 
 --- Resolve the effective dictionary-context mode (the {context_section} channel):
@@ -811,6 +870,50 @@ end
 
 -- Per-book target-language overrides (string language id, or nil/"" = follow global).
 BookSettings.KEY_TRANSLATION_LANG = "koassistant_book_translation_language"
+-- Who translates for this book (B785): "machine" (KOReader's translator, no AI
+-- model) | "ai"; nil = follow global (features.translate_engine)
+BookSettings.KEY_TRANSLATE_ENGINE = "koassistant_book_translate_engine"
+
+--- Who translates when the plugin's own Translate runs: the run's own pick
+--- (a hold menu option; a model picked for the run means a model) > this
+--- book > all books (features.translate_engine) > the AI model. THE one
+--- resolver: the dispatch, Translate Page's question, the hold menu and the
+--- settings rows all ask it.
+--- @return "ai" | "machine"
+--- The book a highlight-shaped request belongs to (B829). A highlight is a
+--- passage of the open book, unless the request names its own book
+--- (`features._xray_entry_book`, on the request's own copy): an X-Ray entry's
+--- book, or the book of the window its text was selected in, neither of which
+--- need be the open one; `false` there = no book at all (text selected in a
+--- general or a library chat's window). THE one read of that key: the per-book
+--- settings, who translates and the Quick default all ask here.
+--- @param features table|nil the request's features
+--- @param ui table|nil
+--- @return string|nil the book's file, nil for none
+function BookSettings.highlightRunBook(features, ui)
+    local named = features and features._xray_entry_book
+    if named == false then return nil end
+    if type(named) == "string" and named ~= "" then return named end
+    return ui and ui.document and ui.document.file or nil
+end
+
+function BookSettings.resolveTranslateEngine(doc_settings, features)
+    local run = features and features._run_variant
+    if type(run) == "table" then
+        if run.engine == "ai" or run.engine == "machine" then return run.engine end
+        if run.provider then return "ai" end
+    end
+    doc_settings = BookStore.wrap(doc_settings)
+    local per_book = doc_settings and doc_settings:readSetting(BookSettings.KEY_TRANSLATE_ENGINE)
+    if per_book == "ai" or per_book == "machine" then return per_book end
+    return (features and features.translate_engine == "machine") and "machine" or "ai"
+end
+
+--- An engine's name on a row ("AI model", "Google Translate").
+function BookSettings.translateEngineLabel(value)
+    if value == "machine" then return require("koassistant.request.machine_translate").LABEL end
+    return _("AI model")
+end
 BookSettings.KEY_DICTIONARY_LANG = "koassistant_book_dictionary_language"
 -- Per-book MAIN AI response language (the "Always respond in X" system-prompt directive that
 -- applies to every action — distinct from the translate/dictionary target languages above).
@@ -882,22 +985,104 @@ function BookSettings.applyLanguageOverride(config, doc_settings)
     return c
 end
 
+-- A language list as the settings hold it (the array, or the old comma string) as an array.
+local function languageList(langs)
+    if type(langs) == "table" then return langs end
+    local list = {}
+    if type(langs) == "string" then
+        for l in langs:gmatch("([^,]+)") do
+            local trimmed = l:match("^%s*(.-)%s*$")
+            if trimmed ~= "" then table.insert(list, trimmed) end
+        end
+    end
+    return list
+end
+
+--- The language a book's requests are answered in when it is not the global primary, or
+--- nil for the global primary. The book's (or its group's) AI response language wins; then,
+--- with Answer in the Book's Language on, the language the book's text is in, when it is
+--- one of Your Languages (the entry as Your Languages spells it, so the instruction's
+--- primary is one of the languages it lists). Additional Languages do not count, and a
+--- book language that names none of Your Languages, or none at all, keeps the primary.
+--- Pure.
+-- @param override string|nil the book's AI response language (KEY_RESPONSE_LANG)
+-- @param follow_book boolean features.answer_in_book_language
+-- @param book_language string|function|nil the book's text language (BookSettings.bookLanguage),
+--   or a function returning it, called only when it decides the answer
+-- @param own_languages table|string|nil Your Languages (interaction_languages, or the old user_languages)
+-- @return string|nil language, boolean from_book (true when the book's language decided it)
+function BookSettings.responseLanguageFor(override, follow_book, book_language, own_languages)
+    if override ~= nil and override ~= "" then return override, false end
+    if follow_book ~= true then return nil, false end
+    if type(book_language) == "function" then book_language = book_language() end
+    local own = Languages.findBookLanguageIn(book_language, languageList(own_languages))
+    if own then return own, true end
+    return nil, false
+end
+
+--- The language a book's text is in, for Answer in the Book's Language: the book's (or
+-- its group's) Book text language when the reader picked or typed one, else what the
+-- book records. Book text language's Off and From metadata both mean the record here:
+-- they decide what book-tool sessions are told, and this setting does not depend on
+-- that. The record is BookTools.languageOf for the open book (its metadata, then
+-- KOReader's Typography language). A book that is not open is read the same way from
+-- what KOReader keeps for it, so the file browser and the open book agree: its props
+-- (the sidecar's doc_props with edits made in Book information applied, or for a book
+-- never opened the cover browser's record, never opening the file), then the
+-- Typography language KOReader saved for it (text_lang). nil when nothing usable is
+-- recorded.
+-- @param doc_settings table|nil the book's settings (SafeDocSettings.resolve)
+-- @param document_path string|nil the book
+-- @param ui table|nil the ReaderUI-like instance the caller has (its open book is read live)
+-- @return string|nil
+function BookSettings.bookLanguage(doc_settings, document_path, ui)
+    local chosen = BookSettings.resolveBookTextLanguage(doc_settings, { book_text_language = "off" }, nil)
+    if chosen then return chosen end
+    local SafeDocSettings = require("koassistant.storage.doc_settings")
+    if ui and ui.document and (document_path == nil
+            or SafeDocSettings.samePath(ui.document.file, document_path)) then
+        return require("koassistant.tools.book_tools").languageOf(ui)
+    end
+    if not doc_settings then return nil end
+    -- As BookTools.languageOf cleans what it reads: "und" says nothing
+    local function clean(value)
+        if type(value) ~= "string" then return nil end
+        value = value:match("^%s*(.-)%s*$")
+        if value == "" or value:lower() == "und" then return nil end
+        return value
+    end
+    local props = SafeDocSettings.effectiveProps(doc_settings:readSetting("doc_props"), document_path, ui, { no_open = true })
+    return clean(type(props) == "table" and props.language) or clean(doc_settings:readSetting("text_lang"))
+end
+
 --- Fold a per-book MAIN response-language override into a buildUnifiedSystem language config
 -- ({ interaction_languages, user_languages, primary_language }). Pure: returns the input
 -- unchanged when there's no override, else a shallow copy. parseUserLanguages only honours a
 -- primary override that's already in the list, so the override language is prepended (deduped)
 -- AND set as primary — the user's other languages stay in the "understands" list, preserving
 -- the same switch-on-explicit behaviour as the global multi-language setting.
--- @param config table { interaction_languages, user_languages, primary_language }
+-- With config.answer_in_book_language on and no override, the book's language takes the
+-- override's place when it is one of Your Languages (BookSettings.responseLanguageFor). It
+-- is in the list already, so it only becomes the primary; the list keeps its order.
+-- @param config table { interaction_languages, user_languages, primary_language, answer_in_book_language }
 -- @param doc_settings table|nil
+-- @param book_language string|function|nil the book's text language, or a function returning
+--   it (called only when the setting is on and the book has no override)
 -- @return table
-function BookSettings.applyResponseLanguageOverride(config, doc_settings)
+function BookSettings.applyResponseLanguageOverride(config, doc_settings, book_language)
     doc_settings = BookStore.wrap(doc_settings)
     if not doc_settings then return config end
-    local lang = doc_settings:readSetting(BookSettings.KEY_RESPONSE_LANG)
-    if lang == nil or lang == "" then return config end
+    local lang, from_book = BookSettings.responseLanguageFor(
+        doc_settings:readSetting(BookSettings.KEY_RESPONSE_LANG),
+        config.answer_in_book_language, book_language,
+        config.interaction_languages or config.user_languages)
+    if lang == nil then return config end
     local c = {}
     for k, v in pairs(config) do c[k] = v end
+    if from_book then
+        c.primary_language = lang
+        return c
+    end
     local list = { lang }
     local existing = config.interaction_languages or config.user_languages
     if type(existing) == "table" then
@@ -981,6 +1166,7 @@ BookSettings.SIDECAR_KEYS = {
     BookSettings.KEY_DOMAIN,
     BookSettings.KEY_RESEARCH,
     BookSettings.KEY_BACKGROUND,
+    BookSettings.KEY_IMAGE_STYLE,
     BookSettings.KEY_SPOILER_FREE,
     BookSettings.KEY_BOOK_INFO,
     BookSettings.KEY_AI_TITLE,
@@ -990,6 +1176,7 @@ BookSettings.SIDECAR_KEYS = {
     BookSettings.KEY_DICTIONARY_LANG,
     BookSettings.KEY_RESPONSE_LANG,
     BookSettings.KEY_TEXT_LANG,
+    BookSettings.KEY_TRANSLATE_ENGINE,
     BookSettings.KEY_TOOLS,
     BookSettings.KEY_WEB_SEARCH,
     BookSettings.KEY_HIGHLIGHT_CONTEXT,
@@ -1869,6 +2056,93 @@ function BookSettings.layeredLabel(setting_label, value_label, layer)
     return T(_("%1: %2"), setting_label, value_label)
 end
 
+--- Row label for the Image style setting: the book's own style, the group's
+--- it follows, or the global Style it follows.
+-- @param features table|nil the saved features (the global Style)
+-- @return string
+function BookSettings.imageStyleRowLabel(doc_settings, features)
+    local own = BookSettings.getImageStyle(doc_settings)
+    if not own then
+        return T(_("Follow global (%1)"),
+            BookSettings.imageStyleLabel(BookSettings.globalImageStyle(features), features))
+    end
+    local label = BookSettings.imageStyleLabel(own, features)
+    return BookSettings.followGroupLabel(doc_settings, BookSettings.KEY_IMAGE_STYLE, label) or label
+end
+
+--- Image style picker (For this book ↔ Global): the picture popup's Style
+-- button for a book's picture, the Book Settings row and a group's. Book (and
+-- group): Follow global / each listed style / Custom… (the reader's own
+-- words). Global: the Style setting's own choices (features.image_gen_style,
+-- with image_gen_style_custom for Custom). The Custom… row is this spec's:
+-- it asks for the words in a box and saves them at the tab's layer.
+-- @param opts table: { plugin, ui, document_path, on_close, target_override }
+function BookSettings.showImageStylePicker(opts)
+    opts = opts or {}
+    local PromptWriter = require("koassistant.images.prompt_writer")
+    local plugin = opts.plugin
+    local is_group = opts.scope == "group"
+    local function saved()
+        return plugin and plugin.settings and plugin.settings:readSetting("features") or {}
+    end
+    local options = {}
+    for _idx, s in ipairs(PromptWriter.STYLES) do
+        options[#options + 1] = { value = s.value, label = s.text }
+    end
+    BookSettings.showLayeredPicker({
+        title = _("Image style"),
+        key = BookSettings.KEY_IMAGE_STYLE,
+        options = options,
+        global = BookSettings.globalImageStyle,
+        set_global = function(f, val) f.image_gen_style = val end,
+        read_book = BookSettings.getImageStyle,
+        value_label = function(v) return BookSettings.imageStyleLabel(v, saved()) end,
+        bottom_rows = function(ctx)
+            -- The typed words in effect at this tab's layer, if any
+            local words
+            if ctx.is_book_target then
+                local style, custom = BookSettings.imageStyleOf(ctx.doc_settings)
+                if style == "custom" and (is_group
+                        or not BookSettings.followingGroup(ctx.doc_settings, BookSettings.KEY_IMAGE_STYLE)) then
+                    words = custom
+                end
+            elseif BookSettings.globalImageStyle(ctx.features) == "custom" then
+                words = PromptWriter.cleanStyle(ctx.features.image_gen_style_custom)
+            end
+            local function done()
+                if plugin and plugin.updateConfigFromSettings then plugin:updateConfigFromSettings() end
+                if ctx.on_close then ctx.on_close() end
+            end
+            return { { {
+                text = (words and "● " or "○ ")
+                    .. (words and T(_("Custom (%1)"), BookSettings.imageStyleLabel(words)) or _("Custom…")),
+                callback = function()
+                    local to_book = ctx.is_book_target
+                    ctx.closeDialog()
+                    require("koassistant.images.image_options").askStyle({
+                        scope = to_book and (is_group and "group" or "book") or nil,
+                        current = words,
+                        on_cancel = ctx.reopen,
+                        on_save = function(text)
+                            if to_book then
+                                ctx.doc_settings:saveSetting(BookSettings.KEY_IMAGE_STYLE, text)
+                                ctx.doc_settings:flush()
+                            else
+                                local f = saved()
+                                f.image_gen_style = "custom"
+                                f.image_gen_style_custom = text
+                                plugin.settings:saveSetting("features", f)
+                                plugin.settings:flush()
+                            end
+                            done()
+                        end,
+                    })
+                end,
+            } } }
+        end,
+    }, opts)
+end
+
 --- Quick AI-Book-Tools picker (For this book ↔ Global) — the Tools chip's hold
 -- target and the QS tile hold. Book: Follow global / On / Off (KEY_TOOLS).
 -- Global: On / Off (features.enable_book_tools; legacy tools_posture cleared).
@@ -2010,6 +2284,24 @@ function BookSettings.showEffortPicker(opts)
         }
     end
     BookSettings.showLayeredPicker(spec, opts)
+end
+
+--- Who translates (For this book ↔ Global): the AI model, or KOReader's
+-- translator with no AI (B785). Reached from Book Settings ▸ Languages.
+-- @param opts table: { plugin, ui, document_path, on_close, target_override }
+function BookSettings.showTranslateEnginePicker(opts)
+    BookSettings.showLayeredPicker({
+        title = _("Translate With") .. "\n"
+            .. _("Google Translate needs no AI model and no key: the text you translate goes to Google, nothing else."),
+        key = BookSettings.KEY_TRANSLATE_ENGINE,
+        field = "translate_engine",
+        global = function(f) return f.translate_engine == "machine" and "machine" or "ai" end,
+        value_label = BookSettings.translateEngineLabel,
+        options = {
+            { value = "ai", label = _("AI model") },
+            { value = "machine", label = _("Google Translate (no AI)") },
+        },
+    }, opts)
 end
 
 --- "Read short texts whole" size picker (For this book ↔ Global), reached from the
@@ -2243,7 +2535,7 @@ function BookSettings.showHighlightContext(opts)
         end,
         key = BookSettings.KEY_HIGHLIGHT_CONTEXT,
         field = "highlight_context_mode",
-        global = function(f) return f.highlight_context_mode or "none" end,
+        global = function(f) return f.highlight_context_mode or require("koassistant.core.constants").DEFAULT_HIGHLIGHT_CONTEXT_MODE end,
         value_label = BookSettings.contextModeLabel,
         options = options,
         option_extra = function(ctx, value, selected)
@@ -3360,6 +3652,10 @@ function BookSettings.show(opts)
                 })
             end })
     end
+    -- Image style (#132): the book's own look for its pictures, in place of
+    -- the global Style; the same picker as the picture popup's Style button
+    addButton({ text = T(_("Image style: %1"), BookSettings.imageStyleRowLabel(doc_settings, features)),
+        callback = function() sharedPicker(BookSettings.showImageStylePicker) end })
     flushPair()
 
     -- Sub-screen rows, each with that group's customized count (same non-nil
@@ -3415,6 +3711,7 @@ function BookSettings.show(opts)
     addButton(subScreenRow(_("Languages"), groupCount({
         BookSettings.KEY_RESPONSE_LANG, BookSettings.KEY_TRANSLATION_LANG,
         BookSettings.KEY_DICTIONARY_LANG, BookSettings.KEY_TEXT_LANG,
+        BookSettings.KEY_TRANSLATE_ENGINE,
     }), BookSettings.showLanguageConfig))
     flushPair()
 
@@ -3544,7 +3841,7 @@ function BookSettings.showChatBehaviorConfig(opts)
                 features.quick_answer_default == true)),
             callback = function() sharedPicker(BookSettings.showQuickAnswerDefault) end }},
         {{ text = T(_("Highlight context: %1"), contextRowLabel(doc_settings:readSetting(BookSettings.KEY_HIGHLIGHT_CONTEXT),
-                features.highlight_context_mode or "none")),
+                features.highlight_context_mode or require("koassistant.core.constants").DEFAULT_HIGHLIGHT_CONTEXT_MODE)),
             callback = function() sharedPicker(BookSettings.showHighlightContext) end }},
         {{ text = T(_("Dictionary context: %1"), contextRowLabel(doc_settings:readSetting(BookSettings.KEY_DICTIONARY_CONTEXT),
                 features.dictionary_context_mode or "sentence")),
@@ -4679,16 +4976,29 @@ function BookSettings.showLanguageConfig(opts)
     -- Global main response language (the "Always respond in X" directive's primary).
     local global_response = SystemPrompts.parseUserLanguages(
         features.interaction_languages or features.user_languages, features.primary_language)
+    local response_display = gdisp(global_response)
+    -- With Answer in the Book's Language on, following global answers a book in its own
+    -- language when that is one of Your Languages: the row names what this book gets and
+    -- says where it comes from ("Follow global (Arabic)" read as if the global language
+    -- were Arabic). A group has no one language, so its row keeps the primary.
+    if not is_group and features.answer_in_book_language == true then
+        local book_response = BookSettings.responseLanguageFor(nil, true, function()
+                return BookSettings.bookLanguage(doc_settings, book_path, ui)
+            end, features.interaction_languages or features.user_languages)
+        if book_response then
+            response_display = T(_("book's language: %1"), Languages.getDisplay(book_response))
+        end
+    end
 
     local cur_r = doc_settings:readSetting(BookSettings.KEY_RESPONSE_LANG)
     local cur_t = doc_settings:readSetting(BookSettings.KEY_TRANSLATION_LANG)
     local cur_d = doc_settings:readSetting(BookSettings.KEY_DICTIONARY_LANG)
 
     local buttons = {
-        {{ text = T(_("AI response language: %1"), langLabel(BookSettings.KEY_RESPONSE_LANG, cur_r, gdisp(global_response))),
+        {{ text = T(_("AI response language: %1"), langLabel(BookSettings.KEY_RESPONSE_LANG, cur_r, response_display)),
             callback = function()
                 showLangPicker(BookSettings.KEY_RESPONSE_LANG,
-                    scoped(_("AI response language (this book)"), _("AI response language (this group)")), gdisp(global_response))
+                    scoped(_("AI response language (this book)"), _("AI response language (this group)")), response_display)
             end }},
         {{ text = T(_("Translation language: %1"), langLabel(BookSettings.KEY_TRANSLATION_LANG, cur_t, gdisp(global_trans))),
             callback = function()
@@ -4715,6 +5025,27 @@ function BookSettings.showLanguageConfig(opts)
             if on_close then on_close() end
         end }},
     }
+
+    -- Who translates, for this book (a group holds no such value): right under
+    -- the translation language it goes with
+    if not is_group then
+        local own_engine = doc_settings:readSetting(BookSettings.KEY_TRANSLATE_ENGINE)
+        local engine_label
+        if own_engine == "ai" or own_engine == "machine" then
+            engine_label = BookSettings.translateEngineLabel(own_engine)
+        else
+            engine_label = T(_("Follow global (%1)"), BookSettings.translateEngineLabel(
+                features.translate_engine == "machine" and "machine" or "ai"))
+        end
+        table.insert(buttons, 3, {{ text = T(_("Translate with: %1"), engine_label),
+            callback = function()
+                closeDialog()
+                BookSettings.showTranslateEnginePicker({
+                    plugin = plugin, ui = ui, document_path = book_path,
+                    on_close = function() BookSettings.showLanguageConfig(opts) end,
+                })
+            end }})
+    end
 
     dialog = ButtonDialog:new{ title = scoped(_("Languages (this book)"), _("Languages (this group)")), buttons = buttons,
         tap_close_callback = function() dialog = nil; if on_close then on_close() end end }

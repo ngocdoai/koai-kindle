@@ -34,6 +34,9 @@ For a chat, the first of these that applies decides: the chip, then Research Mod
 - **Quick Settings panel:** the Spoiler Protection tile reads On or Off for the open book, adding (book), (research mode) or (book finished) when one of those decides. A tap flips the global setting (a note says so when the book's own row, research mode or Finished keeps this book as it is); a long press opens the same per-book or global picker.
 - **Stands down on its own:** marking a book **Finished** in KOReader's own status screen, or turning Research Mode on for it (or for all books; a DOI detected in the book does not count), disables protection for that book without changing your stored setting; un-finishing the book restores it. The Book Settings row says so ("off: book finished", "off: research mode"). Marking a book finished does not change text extraction: the artifact actions keep their own position handling.
 
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/spoiler-chip-picker.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/spoiler-chip-picker.png" width="360" alt="The Spoiler chip held: For this book or Global, On or Off"></a><br>
+<sub>KOAssistant 0.26.0</sub>
+
 ## With AI Book Tools
 
 With [AI Book Tools](Reasoning-Web-Search-and-Book-Tools) on, protection also bounds the tools in code, not only in words: on, the tools can read only up to your current page, so the AI cannot read ahead; off, they can read the whole document. The same bound decides how much text **Settings → Advanced → AI Book Tools: Read Short Texts Whole** may send.
@@ -41,6 +44,8 @@ With [AI Book Tools](Reasoning-Web-Search-and-Book-Tools) on, protection also bo
 ## With X-Ray
 
 Protection steers the X-Ray's checkpoints. On, checkpoint updates install only up to your reading position, so the entries you open describe only what you have read. Two things are deliberate exceptions: a checkpoint you install ahead of your position on purpose (it asks first), and the card for an upcoming entity, which comes from the next built checkpoint, starts with the name alone and asks before it opens the full entry ([Using X-Ray](Using-X-Ray#upcoming-entities)). Off, in research mode, or on a book marked Finished, the newest built checkpoint installs as soon as it is ready. The Book Settings row **X-Ray updates: Newest first / Follow my position** (Book Settings → X-Ray) matters only then: **Follow my position** keeps that book installing checkpoints by your position, and while protection is on, updates follow your position whatever the row says. Building is separate from installing: a checkpoint can be built ahead of you and waits until you reach it, while an update reads only up to your position ([Using X-Ray](Using-X-Ray)).
+
+An imported [story guide](Using-X-Ray#story-guides-from-bookorbit) follows the same switch: on, it shows what it says up to the last chapter you finished; off, the whole guide.
 
 In a series, later volumes stay closed: a lookup looks past a book only once that book is read (Finished, or read to its last page, which is 99.5% or more) or its own protection is off, and a confirmation opens a later book by name, one at a time ([Book Groups and Series](Book-Groups-and-Series)).
 

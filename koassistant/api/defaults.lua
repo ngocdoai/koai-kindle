@@ -15,7 +15,7 @@ local function getDefaultModel(provider)
         anthropic = "claude-sonnet-5-5",
         openai = "gpt-5.5",
         deepseek = "deepseek-flash",
-        gemini = "gemini-3.8-flash",
+        gemini = "gemini-4-hydrogen",
         ollama = "llama4",
         groq = "openai/gpt-oss-120b",
         mistral = "mistral-large-latest",
@@ -307,7 +307,7 @@ local ProviderDefaults = {
     hyperbolic = {
         provider = "hyperbolic",
         model = getDefaultModel("hyperbolic"),
-        base_url = "https://api.hyperbolic.xyz/v1/chat/completions",
+        base_url = "https://api.hyperbolic.ai/inference/v1/chat/completions",  -- the .xyz API answers 404 "decommissioned" (B885)
         additional_parameters = { temperature = 0.7, max_tokens = 4096 }
     },
     nvidia = {

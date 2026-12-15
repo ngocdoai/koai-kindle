@@ -444,7 +444,12 @@ end
 -- override, else the global default, else Perplexity's native search.
 -- Nothing is consumed here. tests/unit/test_run_options.lua checks it
 -- against the bake.
-local function webSearchPreview(action, features, provider)
+-- And only where the request can search at all (B798): the wording goes to the
+-- provider and model the bake will send to (Gates.dispatchTarget mirrors its
+-- model precedence; `model` = the config's own before the bake), never to a
+-- model that has no search: told to "search the web to verify" with no tool
+-- declared, one answered with its own tool-call markup.
+local function webSearchPreview(action, features, provider, model)
     features = features or {}
     local ws = action and action.enable_web_search
     local run_variant = features._run_variant
@@ -462,9 +467,19 @@ local function webSearchPreview(action, features, provider)
     if ws == nil then ws = features._web_search_active end
     if ws == nil then ws = bookWebSearchOverride(features) end
     if run_web == nil and quickPresetForces("web", quick, features, action) then ws = false end
-    if ws ~= nil then return ws == true end
-    if features.enable_web_search ~= nil then return features.enable_web_search == true end
-    return provider == "perplexity"
+    local on
+    if ws ~= nil then
+        on = ws == true
+    elseif features.enable_web_search ~= nil then
+        on = features.enable_web_search == true
+    else
+        on = provider == "perplexity"
+    end
+    if not on then return false end
+    local target_provider, target_model = require("koassistant.request.privacy_gates")
+        .dispatchTarget(features, action, provider, model, resolveQuickPresetModel)
+    return ModelConstraints.requestCanSearch({
+        provider = target_provider, model = target_model, features = features })
 end
 
 -- A request whose answer is saved as a result has no later turn (B728): the
@@ -504,6 +519,10 @@ local function buildUnifiedRequestConfig(config, domain_context, action, plugin)
 
     local features = config.features or {}
     local SystemPrompts = require("koassistant.prompts.system_prompts")
+    -- The line that names the answer language at an action's end (B891) is
+    -- set by handlePredefinedPrompt after this bake, for its own request: a
+    -- config baked for anything else (a typed question) starts without it
+    features._answer_language_line = nil
 
     -- Quick controls (controls_parity_plan.md §10): one-shot session overrides,
     -- set just-in-time at dispatch (*_active pattern, like the Web chip) and
@@ -698,10 +717,13 @@ local function buildUnifiedRequestConfig(config, domain_context, action, plugin)
 
     -- Per-book MAIN response-language override (Book Settings ▸ Languages ▸ AI response
     -- language) — applies to every action's system prompt, distinct from translate/dictionary.
+    -- With Answer in the Book's Language on, a book without one is answered in its own
+    -- language when that is one of Your Languages (BookSettings.responseLanguageFor).
     local lang_fields = {
         interaction_languages = features.interaction_languages,
         user_languages = features.user_languages or "",
         primary_language = features.primary_language,
+        answer_in_book_language = features.answer_in_book_language,
     }
     -- THE per-book identity for this request (response language, effort dials,
     -- Background — one rule so they always resolve against the SAME book, the
@@ -718,13 +740,26 @@ local function buildUnifiedRequestConfig(config, domain_context, action, plugin)
             and plugin.ui.document.file
         if features.is_book_context then
             lang_file = lang_file or doc_file   -- explicit target (file browser) wins
+        elseif features._xray_entry_book ~= nil then
+            -- a highlight-shaped request that names its own book (an X-Ray
+            -- entry's, the book of the window its text was selected in), or
+            -- says it has none: that book's Background, response language,
+            -- effort dials and spoiler posture, never the open book's (B829)
+            lang_file = require("koassistant.books.book_settings").highlightRunBook(features, plugin and plugin.ui)
         else
             lang_file = doc_file or lang_file   -- highlight: the open book wins
         end
     end
     if lang_file then
-        lang_fields = require("koassistant.books.book_settings").applyResponseLanguageOverride(
-            lang_fields, SafeDocSettings.resolve(lang_file))
+        -- The book's language only for a request about one book: a library action
+        -- keeps its first book's explicit override, as before, but is not answered
+        -- in that book's language. ({response_language} agrees: handlePredefinedPrompt
+        -- resolves it with no book for general and library requests.)
+        local lang_ds = SafeDocSettings.resolve(lang_file)
+        local one_book = not features.is_general_context and not features.is_library_context
+        lang_fields = BookSettings.applyResponseLanguageOverride(lang_fields, lang_ds, one_book and function()
+            return BookSettings.bookLanguage(lang_ds, lang_file, plugin and plugin.ui)
+        end or nil)
     end
 
     -- Web search: layered override baked into config.enable_web_search — handlers read it
@@ -810,7 +845,10 @@ local function buildUnifiedRequestConfig(config, domain_context, action, plugin)
             -- restore's legacy book-chat default would otherwise re-enable it).
             features._spoiler_live = false
         elseif not (features.is_general_context or features.is_library_context
-                or (action and action.skip_spoiler == true)) then
+                or (action and action.skip_spoiler == true)
+                -- (a highlight-shaped request of no book, B829: words selected
+                -- in a general or a library chat's window; B874)
+                or features._xray_entry_book == false) then
             features._spoiler_live = true
         end
         if action then
@@ -858,6 +896,12 @@ local function buildUnifiedRequestConfig(config, domain_context, action, plugin)
         web_search_effective = features.enable_web_search == true
     else
         web_search_effective = (config.provider or config.default_provider) == "perplexity"
+    end
+    -- The nudge speaks of "running a web search": only for a provider and model
+    -- that can (B798; the provider and model are final here, the one-shot
+    -- override was applied above). The setting itself stays as the reader set it.
+    if web_search_effective and not ModelConstraints.requestCanSearch(config) then
+        web_search_effective = false
     end
 
     -- Quick preset identity components (A6, picker rework 2026-08-11 —
@@ -1034,13 +1078,21 @@ local DISPATCH_TRANSIENTS = {
         "_attachments_active", "_xray_context_prefix", "_non_document_selection",
         "_selection_context_window", "_highlight_context_active",
         "_source_mode", "_highlight_section_scope", "_forced_document_context",
-        "_smart_retrieval_lookups", "_complete_analysis",
+        "_smart_retrieval_lookups", "_complete_analysis", "_window_selection",
     },
     -- (the headless runs' own marks, _background_*, _ladder_* and _merge_payload,
     -- are consumed too, but those runs never reach the question)
 }
 local function dropDispatchTransients(features)
     if type(features) ~= "table" then return end
+    -- A run that will not happen (the question was cancelled or refused) was
+    -- started on text selected in a window, which stays marked there until
+    -- the run takes the mark over: it comes off now, as at a dispatch that
+    -- ends with no answer (B819; since B846 a quick row in a window can ask)
+    local window_selection = features._window_selection
+    if type(window_selection) == "table" and type(window_selection.clear) == "function" then
+        pcall(window_selection.clear)
+    end
     for _idx, k in ipairs(DISPATCH_TRANSIENTS.entry) do features[k] = nil end
     for _idx, k in ipairs(DISPATCH_TRANSIENTS.later) do features[k] = nil end
 end
@@ -1880,6 +1932,73 @@ local function applyQuickReplyOverrides(config, plugin)
     ensureReasoningHeadroom(config.api_params, provider, decision)
 end
 
+-- A chat's config made its own (B806; the rebase a reply's send has always
+-- done before it applies a pick, now one copy for every door that writes a
+-- pick): a chat's config can BE the module's shared table (a typed chat with
+-- nothing picked at Send), and a pick written there would reach whatever is
+-- sent next, and be cleared by it. The copy is two levels deep and marked
+-- `_quick_reply_private`, the picks are taken off the table it was copied
+-- from, and it becomes the window's configuration. A config that is private
+-- already comes back as it is.
+local function privateChatConfig(viewer, cfg)
+    cfg = cfg or (viewer and viewer.configuration)
+    if type(cfg) ~= "table" then return cfg end
+    local qf = cfg.features
+    if qf and qf._quick_reply_private then return cfg end
+    local copy = {}
+    for k, v in pairs(cfg) do
+        if type(v) ~= "table" then
+            copy[k] = v
+        else
+            copy[k] = {}
+            for k2, v2 in pairs(v) do copy[k][k2] = v2 end
+        end
+    end
+    copy.features = copy.features or {}
+    copy.features._quick_reply_private = true
+    if qf then
+        -- The picks now live on the copy: off the source, so a shared module
+        -- config cannot leak them into later chats (the fresh-open clears are
+        -- the backstop)
+        qf._session_quick_answer = nil
+        qf._chat_view_mode = nil
+        qf._session_reasoning = nil
+        qf._session_model = nil
+        qf._quick_reply_orig = nil
+    end
+    if viewer then viewer.configuration = copy end
+    return copy
+end
+
+-- A chat's config as its next reply will be sent with it (B806), by the
+-- reply's own rule run on a copy: the chat's pick, a run option's model, the
+-- Quick preset's, a chat that follows the reader's model, else what the chat
+-- was started with. Nothing of the chat is written. What reads it: the model
+-- row of the chat's gear, and the reply box's chips, whose "not available"
+-- must be about the provider the reply goes to.
+local function replyView(cfg, plugin)
+    if type(cfg) ~= "table" then return nil end
+    local copy = {}
+    for k, v in pairs(cfg) do
+        if type(v) ~= "table" then
+            copy[k] = v
+        else
+            copy[k] = {}
+            for k2, v2 in pairs(v) do copy[k][k2] = v2 end
+        end
+    end
+    copy.features = copy.features or {}
+    applyQuickReplyOverrides(copy, plugin)
+    return copy
+end
+
+-- The provider and the model a chat's next reply goes to.
+local function replyTarget(cfg, plugin)
+    local view = replyView(cfg, plugin)
+    if not view then return nil end
+    return view.provider or view.default_provider, ModelConstraints.dispatchModel(view)
+end
+
 local function getAllPrompts(configuration, plugin)
     local prompts = {}
     local prompt_keys = {}  -- Array to store keys in order
@@ -2412,6 +2531,13 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
     local view_features = temp_config and temp_config.features or {}
     local is_utility_view = view_features.compact_view or view_features.dictionary_view
         or view_features.translate_view
+    -- So does any answer about text selected INSIDE a window (B829): the
+    -- window it was selected in stays open under the answer and gets the
+    -- slot back when the answer closes. A quick action that answers as a chat
+    -- (Quick Explain) closed the chat it was started in: its popup stood over
+    -- the bare page, and the reader's place in that chat was gone. (The mark
+    -- stays on the request's own copy: the dispatch consumes the caller's.)
+    if view_features._non_document_selection == true then is_utility_view = true end
     local restore_active_viewer = nil
     if _G.ActiveChatViewer then
         if is_utility_view then
@@ -2656,7 +2782,7 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
                 history.show_debug_in_chat = enabled
             end
         end,
-        onAskQuestion = function(viewer, question)
+        onAskQuestion = function(viewer, question, access_ok)
             -- Use the viewer's configuration (which may have been updated by expand)
             -- This is critical for compact→full view transition to work correctly
             local cfg = viewer.configuration or temp_config or CONFIGURATION
@@ -2664,8 +2790,9 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
             -- Reply-time Quick overrides (parity §8c, "live parts"): the chat's
             -- cfg can share identity with the module config (freeform chats
             -- without Send-time overrides), so REBASE onto a private copy on
-            -- first use, then apply model/reasoning/preset picks. Runs BEFORE
-            -- the explicit Web/Tools reply toggles below so those still win.
+            -- first use (privateChatConfig, the one copy of that rule), then
+            -- apply model/reasoning/preset picks. Runs BEFORE the explicit
+            -- Web/Tools reply toggles below so those still win.
             do
                 local qf = cfg.features
                 -- Presence checks, NOT truthiness: ⚡ OFF is an EXPLICIT false
@@ -2676,33 +2803,26 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
                     or qf._session_reasoning ~= nil
                     or qf._session_model ~= nil
                     or qf._quick_reply_orig ~= nil) then
-                    if not qf._quick_reply_private then
-                        local copy = {}
-                        for k, v in pairs(cfg) do
-                            if type(v) ~= "table" then
-                                copy[k] = v
-                            else
-                                copy[k] = {}
-                                for k2, v2 in pairs(v) do copy[k][k2] = v2 end
-                            end
-                        end
-                        copy.features = copy.features or {}
-                        copy.features._quick_reply_private = true
-                        -- The picks now live on the copy — strip them from the
-                        -- source so a shared module config can't leak them into
-                        -- later chats (fresh-open clears are the backstop).
-                        qf._session_quick_answer = nil
-                        qf._chat_view_mode = nil
-                        qf._session_reasoning = nil
-                        qf._session_model = nil
-                        qf._quick_reply_orig = nil
-                        viewer.configuration = copy
-                        cfg = copy
-                    end
                     -- Runtime self-require on purpose (zero new upvalues — the
                     -- enclosing closures sit near LuaJIT's 60-upvalue cap).
-                    require("koassistant.ui.dialogs").applyQuickReplyOverrides(cfg, plugin)
+                    local D = require("koassistant.ui.dialogs")
+                    cfg = D.privateChatConfig(viewer, cfg)
+                    D.applyQuickReplyOverrides(cfg, plugin)
                 end
+            end
+
+            -- A reply that goes to another provider than the one that answered
+            -- this chat so far (B806: a model picked in the chat window, the
+            -- Quick preset's model) is asked first what a chat reopened from
+            -- the history is asked: the chat's stored context goes there too.
+            -- Cancel keeps what was typed in the reply box.
+            if not access_ok and require("koassistant.ui.data_access").beforeReply(plugin, {
+                    history = history, features = cfg.features,
+                    provider = cfg.provider or cfg.default_provider,
+                    path = document_path, ui = ui_instance,
+                    on_cancel = function() viewer.reply_draft = question end,
+                }, function() viewer.onAskQuestion(viewer, question, true) end) then
+                return
             end
 
             -- Apply session web search override if set on the viewer
@@ -2746,7 +2866,9 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
                         to_last_question and true or false)
                     -- Create a new viewer with updated content
                     local new_viewer = ChatGPTViewer:new {
-                        title = title .. " (" .. model_info .. ")",
+                        -- the model that answered this reply (B806: a chat's
+                        -- model can be changed in the window)
+                        title = title .. " (" .. (ConfigHelper:getModelInfo(viewer_cfg) or model_info) .. ")",
                         text = history:createResultText(highlightedText, viewer_cfg),
                         configuration = viewer_cfg,  -- Use viewer's config to maintain state after expand
                         scroll_to_last_question = to_last_question,
@@ -2845,9 +2967,16 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
             -- IMPORTANT: Use viewer's cfg for the query, not the closure-captured temp_config
             -- This ensures expanded views use large_stream_dialog=true
             history:addUserMessage(question, false)
-            BookToolRunner.queryWith(queryChatGPT, history:getMessages(), cfg, function(success, answer, err, reasoning, web_search_used)
+            BookToolRunner.queryWith(queryChatGPT,
+                require("koassistant.ui.data_access").sendableMessages(history:getMessages(), cfg.features),
+                cfg, function(success, answer, err, reasoning, web_search_used)
                 if success and answer and answer ~= "" then
                     history:addAssistantMessage(answer, ConfigHelper:getModelInfo(cfg), reasoning, ConfigHelper:buildDebugInfo(cfg), web_search_used)
+                    -- the provider that answered is now this one (B806: what
+                    -- the next reply's question and the saved chat go by)
+                    if history.provider then
+                        history.provider = cfg.provider or cfg.default_provider or history.provider
+                    end
 
                     -- Determine if auto-save should apply:
                     -- auto_save_all_chats = always, OR auto_save_chats + chat already saved once
@@ -3213,8 +3342,8 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
                 -- Show content picker dialog
                 local content_dialog
                 local options = {
-                    { value = "full", label = _("Full (metadata + chat)") },
-                    { value = "qa", label = _("Question + Response") },
+                    { value = "full", label = require("koassistant.core.constants").contentLabel("full") },
+                    { value = "qa", label = require("koassistant.core.constants").contentLabel("qa") },
                     { value = "response", label = _("Last response only") },
                     { value = "everything", label = _("Everything (debug)") },
                 }
@@ -3358,6 +3487,7 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
                                         timestamp = os.time(),
                                         model = history:getModel() or "",
                                         provider = history.provider or (temp_config and temp_config.provider),
+                                        chat_id = history.chat_id or history.conversation_id,
                                         used_book_text = pin_stamps.used_book_text,
                                         used_highlights = pin_stamps.used_highlights,
                                         used_annotations = pin_stamps.used_annotations,
@@ -3449,7 +3579,12 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
     local mp_f = temp_config and temp_config.features
     local use_minimal_popup = mp_f and mp_f._minimal_popup_eligible == true
         and not mp_f.is_full_page_translate
-    if use_minimal_popup then
+    -- Text selected in a window (B819): this answer's alone. It leaves the
+    -- config here, so that nothing run later from this chat's window stands
+    -- by a selection that is gone.
+    local window_selection = mp_f and mp_f._window_selection
+    if mp_f then mp_f._window_selection = nil end
+    if use_minimal_popup and not window_selection then
         -- Dict-window guard: a DictQuickLookup on screen covers the book, so an
         -- anchored popup buys nothing there (and drops the compact viewer's
         -- dict buttons for nothing) — skip whenever one is open at show time.
@@ -3477,6 +3612,33 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
             mp_f.enable_streaming = nil
         end
     end
+    -- An answer kept as a note automatically (Saved Answers & Anki: Auto-save
+    -- Answers as Notes): the actions the reader ticked, read now (the popup's
+    -- own switch writes the same list). Saved before the answer is shown, so the popup's
+    -- mark arrives ticked; a cut-off answer is not kept unasked.
+    local kept_note, auto_switch
+    local note_action = mp_f and mp_f._note_action
+    if note_action and plugin and plugin.settings and chatgpt_viewer:canKeepNote() then
+        local function autoOn()
+            local gf = plugin.settings:readSetting("features") or {}
+            return Constants.resolveAutoNoteActions(gf.auto_note_actions)[note_action] == true
+        end
+        if autoOn() and not temp_config._not_saved then
+            -- the passage becomes a highlight: the selection's mark comes off first
+            require("koassistant.ui.selection_mark").clear()
+            kept_note = chatgpt_viewer:keepAsNote()
+        end
+        auto_switch = {
+            text = function()
+                return (autoOn() and "\u{25CF} " or "\u{25CB} ")
+                    .. T(_("Auto-save %1 answers"), history.prompt_action or note_action)
+            end,
+            flip = function()
+                plugin:_toggleAutoNoteAction(note_action)
+                return autoOn()
+            end,
+        }
+    end
     local popup_shown = false
     if use_minimal_popup then
         popup_shown = require("koassistant.ui.minimal_popup").showForResponse({
@@ -3484,8 +3646,11 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
             viewer = chatgpt_viewer,
             style = mp_f.minimal_popup_style,
             selection_data = selection_data,
+            window_selection = window_selection,
             ui = ui_instance,
-            only_if_fits = (mp_f.minimal_popup_mode or "short") == "short",
+            only_if_fits = require("koassistant.core.constants").minimalPopupMode(mp_f) == "short",
+            kept = kept_note,
+            auto = auto_switch,
             on_expand = function()
                 _G.ActiveChatViewer = chatgpt_viewer
                 UIManager:show(chatgpt_viewer)
@@ -3493,11 +3658,25 @@ local function showResponseDialog(title, history, highlightedText, addMessage, t
         })
     end
     if not popup_shown then
+        -- the full window takes the answer: no mark is left on the page under
+        -- it, or in the window the text was selected in
+        if window_selection and type(window_selection.clear) == "function" then
+            window_selection.clear()
+        else
+            require("koassistant.ui.selection_mark").clear()
+        end
         -- Set global reference
         _G.ActiveChatViewer = chatgpt_viewer
 
         -- Show the viewer
         UIManager:show(chatgpt_viewer)
+        -- No mark to show it in a full window: say that the answer was kept
+        if kept_note and not kept_note.already then
+            UIManager:show(require("ui/widget/notification"):new{
+                text = kept_note.created and _("Saved as a note") or _("Added to the highlight's note"),
+                timeout = 2,
+            })
+        end
     end
 
     -- Auto-save if enabled
@@ -3702,6 +3881,29 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
         end
     end
 
+    -- Who translates (B785). The plugin's own Translate on KOReader's
+    -- translator sends the text and two language codes to Google and nothing
+    -- else: the funnel below has nothing to ask (a page's text was asked for by
+    -- Translate Page, with Google named as where it goes), and nothing of the
+    -- prompt, the book or the text around the selection is gathered for it
+    -- Words typed along with Translate are an instruction, and that is a model's
+    local machine_run = false
+    if prompt.id == "translate" and not prompt.local_handler and config and config.features
+            and type(highlightedText) == "string" and highlightedText:find("%S")
+            and not (type(additional_input) == "string" and additional_input:find("%S")) then
+        -- (the run's own book where it names one: text selected in a window
+        -- of another book, or of no book, B829)
+        local mfile
+        if config.features._xray_entry_book ~= nil then
+            mfile = require("koassistant.books.book_settings").highlightRunBook(config.features, ui)
+        else
+            mfile = (ui and ui.document and ui.document.file)
+                or (config.features.book_metadata and config.features.book_metadata.file)
+        end
+        machine_run = require("koassistant.books.book_settings").resolveTranslateEngine(
+            mfile and SafeDocSettings.resolve(mfile, ui) or nil, config.features) == "machine"
+    end
+
     -- THE FUNNEL (B395 slice 2, data_access_picture.md 4.6): before anything is
     -- read or sent, every kind this run wants that is still on Ask is asked for,
     -- once, and a required kind on Never is a refusal with a door
@@ -3714,7 +3916,7 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
     if config and config.features and not prompt.local_handler then
         local cf = config.features
         local skip = cf._background_request or cf._background_create or cf._ladder_build
-            or cf._data_no_question
+            or cf._data_no_question or machine_run
         cf._data_no_question = nil
         if not skip then
             local DataAccess = require("koassistant.ui.data_access")
@@ -3732,6 +3934,11 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
     -- from an earlier one (a re-run from its window) must not bring them along
     temp_config._xray_nothing_built = nil
     temp_config._not_saved = nil
+    -- So does the mark of an answer no model wrote (a window's re-run copies
+    -- its config: "With AI" after a machine translation). The job itself is
+    -- set below on this request's own features and taken off by the router at
+    -- the send, so there is none to inherit.
+    temp_config._machine_answer = nil
     -- The per-chat Web value (if any) rode into temp_config with the features copy;
     -- consume it from the SOURCE config so it can't go stale on the shared table.
     -- The allowance for this run (Allow once, B395) the same: the copy in
@@ -3793,6 +4000,10 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
         if tf then
             -- Per-request by nature: whoever wants a custom notice sets it below.
             tf.loading_message = nil
+            tf._corner_notice = nil
+            -- The action a note of this request's answer comes from: set below
+            -- for a highlight action, never inherited from the request before
+            tf._note_action = nil
             if tf._minimal_popup_eligible then
                 tf._minimal_popup_eligible = nil
                 -- Streaming was forced off by the popup dispatch, not chosen by the
@@ -4002,7 +4213,18 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
     -- actions; never full-page translation.
     do
         local f = config.features or {}
-        if (f.minimal_popup_mode or "short") ~= "off"
+        -- Text selected INSIDE a window (a chat window, the popup, one of
+        -- KOReader's viewers), not in the book (B819): where it stands on the
+        -- screen and the way its mark there comes off
+        -- (ChatGPTViewer.windowSelection), handed over by that window for
+        -- this one run. A run that ends in the popup keeps it on its own
+        -- config, for the popup's place; any other run takes the mark off now.
+        local window_selection = f._window_selection
+        if config.features then config.features._window_selection = nil end
+        temp_config.features = temp_config.features or {}
+        temp_config.features._window_selection = nil
+        local popup_run = false
+        if require("koassistant.core.constants").minimalPopupMode(f) ~= "off"
                 and prompt.id and prompt.context == "highlight"
                 and not (temp_config.features and temp_config.features.is_full_page_translate) then
             local registered = require("koassistant.core.constants")
@@ -4020,13 +4242,39 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
                     and #DictQuickLookup.window_list > 0 then
                 dict_open = true
             end
-            if registered[prompt.id] and not dict_open then
+            -- (the dictionary window's guard is for an answer about the word
+            -- that window covers; text selected inside a window is on screen,
+            -- in the dictionary window too)
+            if registered[prompt.id] and (not dict_open or window_selection ~= nil) then
+                popup_run = true
                 temp_config.features = temp_config.features or {}
                 temp_config.features.enable_streaming = false
                 temp_config.features.loading_message = prompt.translate_view
                     and _("Translating…") or (prompt.text and (prompt.text .. "…")) or nil
                 temp_config.features._minimal_popup_eligible = true
+                if window_selection then
+                    -- its mark is the window's own, already drawn
+                    temp_config.features._window_selection = window_selection
+                else
+                    -- The selection stays marked on the page while the answer is
+                    -- on its way and while the popup shows it (B810): KOReader's
+                    -- own selection was cleared when the action was tapped
+                    require("koassistant.ui.selection_mark").show(ui,
+                        temp_config.features.selection_data or f.selection_data)
+                end
             end
+        end
+        if window_selection and not popup_run and type(window_selection.clear) == "function" then
+            window_selection.clear()
+        end
+        -- The action whose answer this is, for the seam that keeps an answer
+        -- as a note automatically (Saved Answers & Anki: Auto-save Answers as Notes) and
+        -- for the popup's own switch of it. A highlight action's first answer
+        -- only; a page translation has no selection to keep it with.
+        if prompt.id and prompt.context == "highlight"
+                and not (temp_config.features and temp_config.features.is_full_page_translate) then
+            temp_config.features = temp_config.features or {}
+            temp_config.features._note_action = prompt.id
         end
     end
 
@@ -4096,17 +4344,18 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
     -- sidecar. Other contexts keep preferring book_metadata.file (file browser/artifact
     -- target); book-level entries repopulate it for their target before reaching here.
     local per_book_file
-    if context == "highlight" and config.features and config.features._xray_entry_book then
+    if context == "highlight" then
         -- A chat or an AI Wiki article about an X-Ray entry is a highlight
         -- request whose "highlight" belongs to the entry's book, which need not
         -- be the open one (a Book Hub's or a group's X-Ray beside another open
         -- book): the request took the open book's domain, languages, research
         -- mode and spoiler posture, and judged the nearby-text gate for it,
         -- while its text came from the entry's book (the shared-state map,
-        -- 2026-11-12). The entry's own entry points name the book.
-        per_book_file = config.features._xray_entry_book
-    elseif context == "highlight" and ui and ui.document and ui.document.file then
-        per_book_file = ui.document.file
+        -- 2026-11-12). The same for text selected inside a window (B829): the
+        -- run is the window's book's, or no book's for a general or a library
+        -- chat's window. Such a request names its book; any other highlight is
+        -- a passage of the open book.
+        per_book_file = require("koassistant.books.book_settings").highlightRunBook(config.features, ui)
     elseif context == "general" or context == "library" then
         -- no book: a general or library action beside an open book took that
         -- book's domain, background and research mode (B453)
@@ -4138,17 +4387,52 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
     -- (temp_config.features is a separate copy from config.features)
     temp_config.features.dictionary_language = effective_dictionary_language
     temp_config.features.translation_language = effective_translation_language
+    -- A machine translation (B785): what the request sends is settled here,
+    -- where the target language is known. The router takes the job off the
+    -- config at the send, so nothing later in this window goes to Google;
+    -- `_machine_answer` stays, for whoever records or shows the answer
+    if machine_run then
+        local MachineTranslate = require("koassistant.request.machine_translate")
+        local job = MachineTranslate.job(highlightedText, effective_translation_language,
+            { printed_lines = temp_config.features.page_printed_lines })
+        if not job then
+            local no_language = MachineTranslate.noLanguageText(
+                require("koassistant.core.languages").getDisplay(effective_translation_language))
+            if on_complete then
+                on_complete(nil, no_language)
+                return nil
+            end
+            return nil, no_language
+        end
+        temp_config.features._machine_translate = job
+        temp_config._machine_answer = job
+        if not temp_config.features._minimal_popup_eligible then
+            -- A Google translation waits as a popup run does, whatever window
+            -- its answer opens in (a page's: the translate window): the small
+            -- notice in the screen's corner, the page left readable. It is
+            -- KOReader's own translator's way of waiting (the maintainer,
+            -- 2026-12-02, of the box in the middle of the screen: "why not
+            -- use the bottom left like the other quick ones?"). One line: the
+            -- corner's text is a single line
+            temp_config.features.loading_message = _("Translating…")
+            temp_config.features._corner_notice = true
+        end
+    end
     -- Response language for prompt-LOCAL naming ({response_language} — the
     -- X-Ray JSON tails): the SAME primary the system instruction announces,
-    -- incl. the per-book response-language override. Named again at the JSON
-    -- rules because thousands of chars of non-primary source text pull models
-    -- off the far-away system instruction (device report 2026-08-02: Arabic
-    -- book → Arabic X-Ray despite "Always respond in English" on the wire).
-    local response_lang_fields = require("koassistant.books.book_settings").applyResponseLanguageOverride({
+    -- incl. the per-book response-language override and Answer in the Book's
+    -- Language. Named again at the JSON rules because thousands of chars of
+    -- non-primary source text pull models off the far-away system instruction
+    -- (device report 2026-08-02: Arabic book → Arabic X-Ray despite "Always
+    -- respond in English" on the wire).
+    local response_lang_fields = BookSettings.applyResponseLanguageOverride({
         interaction_languages = config.features.interaction_languages,
         user_languages = config.features.user_languages,
         primary_language = config.features.primary_language,
-    }, per_book_ds)
+        answer_in_book_language = config.features.answer_in_book_language,
+    }, per_book_ds, function()
+        return BookSettings.bookLanguage(per_book_ds, per_book_file, ui)
+    end)
     local effective_response_language = SystemPrompts.parseUserLanguages(
         response_lang_fields.interaction_languages or response_lang_fields.user_languages,
         response_lang_fields.primary_language)
@@ -4164,8 +4448,13 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
     if config.features then config.features._xray_context_prefix = nil end
     -- A chat about an X-Ray entry started by one of the dialog's actions is an
     -- X-Ray chat like one started by a typed question (the Send sets the same
-    -- tag): the X-Ray browser's "X-Ray chats" row counts both
-    if xray_prefix then history.launched_from = "xray_chat" end
+    -- tag): the X-Ray browser's "X-Ray chats" row counts both. A run on text
+    -- selected in any other window carries that window's kind (B824: a
+    -- footnote, a dictionary entry, an answer), with or without the note
+    local window_chat = config.features and config.features._window_chat
+    if xray_prefix or window_chat then
+        history.launched_from = require("koassistant.ui.window_chat").launchedFrom(window_chat)
+    end
 
     local message_data = {
         highlighted_text = highlightedText,
@@ -4191,7 +4480,8 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
         -- Recon 2e (2026-08-16): the entry body is not book prose — label it.
         -- Only the X-Ray chat prefix flows through request_prefix, so the gate
         -- is exact. Model-facing string, untranslated like the prefix.
-        selection_label = xray_prefix and "From the X-Ray entry:" or nil,
+        -- (a selection made in a window is a selection: the note says where)
+        selection_label = (xray_prefix and not window_chat) and "From the X-Ray entry:" or nil,
         -- Background auto-update marker (read by the abort/guard/pre-send checks)
         _background_request = background_request or nil,
         -- Auto-create marker (§5 decision 1): permits the fresh path in the §4 abort
@@ -4249,7 +4539,24 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
                                   prompt_text:find("{author_clause}")
         end
 
-        -- Skipped entirely for non-document selections: BOTH ui.doc_props AND the passed
+        -- Words selected in a WINDOW that has a book (B861): the action names
+        -- that book as it does for a passage of the book, and as a typed
+        -- question from the same window always did (the note says only "of
+        -- this book", which named nothing). The identity is the run's own
+        -- book's, handed in as book_metadata (executeDirectAction derives it
+        -- for the book the run names, the input window passes its own book's),
+        -- never ui.doc_props: with another book's window on screen that is
+        -- whatever book is open. A window of no book has none (per_book_file).
+        local window_book = non_document_selection and should_include_book
+            and window_chat ~= nil and per_book_file ~= nil
+            and type(book_metadata) == "table" and book_metadata.title ~= nil
+        if window_book then
+            message_data.book_title = book_metadata.title
+            message_data.book_title_from_filename = book_metadata.title_from_filename
+            message_data.book_author = book_metadata.author
+        end
+
+        -- Skipped entirely for every other non-document selection: BOTH ui.doc_props AND the passed
         -- book_metadata (which executeDirectAction derives from the still-open document,
         -- unaware of this flag) are the OPEN book's identity — unrelated to the viewer/popup
         -- text. Injecting either is the identity leak (B3 — tafsir/Quran case).
@@ -4333,6 +4640,16 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
                 end
             end
         end
+        -- Words selected in a window (B846): the dictionary's context is cut
+        -- from the WINDOW's text, by the same setting, as it is cut from the
+        -- page for a word of the book ("the action should behave the same as
+        -- it does in the book", the maintainer 2026-12-06). What that text
+        -- was made from is judged below, for the provider the request goes to.
+        if has_dict_channel and window_chat
+                and (not message_data.context or message_data.context == "") then
+            message_data.context = require("koassistant.ui.window_chat").dictionaryContext(window_chat,
+                message_data.dictionary_context_mode, config.features.dictionary_context_chars or 100)
+        end
         -- Mirror the resolved mode (and any context extracted here) back onto
         -- temp_config, like the languages above: the compact viewer's Ctx label and
         -- the rerun baseline (_original_context/_original_context_mode) read
@@ -4390,9 +4707,29 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
         local sc_mode = PromptsActions.effectiveSurroundingContextMode(
             prompt, config.features,
             session_ctx or BookSettings.resolveHighlightContext(per_book_ds, config.features))
+        -- A machine translation sends the selection alone: the text around it
+        -- is not gathered into a chat that never asked for it (B785)
+        if machine_run then sc_mode = nil end
         if config.features._forced_surrounding_context then
             if prompt.use_surrounding_context then
                 message_data.surrounding_context = config.features._forced_surrounding_context
+            end
+        elseif window_chat and not xray_prefix then
+            -- Words selected in a window, for an action that takes the text
+            -- around a selection and no note (B877: a translation with its
+            -- own context switch on): the WINDOW's text, in the section the
+            -- book's text around a selection has, under a label that says
+            -- which window. An action with a note has that text in its note
+            -- (xray_prefix). Never for a machine translation, which sends
+            -- the selection alone. What the window's text was made from is
+            -- judged below, for the provider the request goes to.
+            if not machine_run then
+                local wc_text, wc_label = require("koassistant.ui.window_chat").sectionContext(
+                    window_chat, prompt, config.features, per_book_file == nil)
+                if wc_text ~= "" then
+                    message_data.surrounding_context = wc_text
+                    message_data.surrounding_context_label = wc_label
+                end
             end
         elseif sc_mode and not xray_prefix then
             -- Session amounts (round 5): per-request Ctx-chip picks beat the
@@ -4733,12 +5070,51 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
             message_data.highlighted_text, config.features, effective_provider)
     end
 
+    -- Text selected in a window (B824): the note is written here, for the
+    -- provider the request goes to and with what the reader answered at the
+    -- funnel (an Allow once rides temp_config; Continue without leaves the
+    -- window's text out), as much of that text as the run's own mode says;
+    -- the kinds that went along go on the chat's record
+    if window_chat and xray_prefix then
+        -- (an action takes of the window's text what it takes of the text
+        -- around a selection in the book: WindowChat.actionMode, B846)
+        local wc_prefix, wc_kinds = require("koassistant.ui.window_chat").requestPrefix(
+            temp_config.features or {}, effective_provider,
+            BookSettings.highlightRunBook(temp_config.features or {}, ui), ui, prompt)
+        if wc_prefix then message_data.request_prefix = wc_prefix end
+        if #wc_kinds > 0 then message_data._window_kinds = wc_kinds end
+    end
+
     -- The text around what you tap (the eighth kind, ruled 2026-10-14) goes only
     -- where it may: the context around a selection and the dictionary's context.
     -- The funnel asked on Ask (Allow once rides temp_config); a Never for all
     -- books, for this book or for this chat, or an Ask left unanswered, drops it
     -- here, for the provider the request goes to
-    if (message_data.surrounding_context and message_data.surrounding_context ~= "")
+    if window_chat and ((message_data.context and message_data.context ~= "")
+            or message_data.surrounding_context_label ~= nil) then
+        -- The dictionary's context of a run on words selected in a WINDOW is
+        -- that window's text (B846), and so is the section after the request
+        -- of an action that takes no note (B877, marked by its own label):
+        -- it goes where what the window's text was made from may go (a
+        -- footnote: the text around what you tap; an X-Ray entry or a saved
+        -- result: what it was built from; a reference entry: nothing of the
+        -- reader's), and those kinds go on the chat's record
+        local WC = require("koassistant.ui.window_chat")
+        if WC.contextAllowed(window_chat, temp_config.features or {}, effective_provider,
+                BookSettings.highlightRunBook(temp_config.features or {}, ui), ui) then
+            if not message_data._window_kinds then
+                local wc_kinds = WC.kinds(window_chat)
+                if #wc_kinds > 0 then message_data._window_kinds = wc_kinds end
+            end
+        else
+            message_data.context = nil
+            if message_data.surrounding_context_label ~= nil then
+                message_data.surrounding_context = nil
+                message_data.surrounding_context_label = nil
+            end
+            if temp_config.features then temp_config.features.dictionary_context = nil end
+        end
+    elseif (message_data.surrounding_context and message_data.surrounding_context ~= "")
             or (message_data.context and message_data.context ~= "") then
         local NearbyGates = require("koassistant.request.privacy_gates")
         if not NearbyGates.allows("nearby_text", NearbyGates.context(temp_config.features or {},
@@ -4757,6 +5133,19 @@ handlePredefinedPrompt = function(prompt_type_or_action, highlightedText, ui, co
     -- File browser target: book_metadata.file is set and it's NOT the currently open document
     -- When the target IS the open book, prefer live extraction (more data available)
     local is_file_browser_target = fb_document_path and fb_document_path ~= open_doc_file
+    -- A highlight-shaped run that names its own book, or none (B829: words
+    -- selected in a window of another book than the open one, or of a general
+    -- chat), read nothing from the OPEN book: the extractor below adds the
+    -- reading position, chapter and page of the document it is given to every
+    -- request, and a quick action on another book's chat went out with the
+    -- open book's place as "this book"'s (B874). Such a run is read from its
+    -- own book's files, as a run started with no book open is; one that
+    -- belongs to no book reads no book at all.
+    if context == "highlight" and config.features and config.features._xray_entry_book ~= nil
+            and per_book_file ~= open_doc_file then
+        fb_document_path = per_book_file
+        is_file_browser_target = true
+    end
 
     if ui and ui.document and not is_file_browser_target then
         local extraction_success, ContextExtractor = pcall(require, "koassistant.request.context_extractor")
@@ -4953,7 +5342,8 @@ if prune_book_text then
                     -- Annotations (with degradation)
                     if prompt.use_annotations and b_annotations then
                         local annotations = ContextExtractor.readSidecarAnnotations(book.file)
-                        local result = ContextExtractor.formatAnnotations(annotations)
+                        local result = ContextExtractor.formatAnnotations(annotations,
+                            { record = ContextExtractor.noteRecord(book.file, ui) })
                         if result.formatted ~= "" then
                             book._annotations = result.formatted
                             book._annotations_count = result.count
@@ -5413,8 +5803,10 @@ if prune_book_text then
     -- (the request's own copy, temp_config.features: the run option's pick
     -- and the Quick preset's flags were consumed from the source config at
     -- the dispatch entry and live only on the copy now).
+    -- With the request's own model (the copy's, an action's pin included):
+    -- the wording goes only where that provider and model can search (B798).
     message_data.web_search_active = webSearchPreview(prompt, temp_config.features,
-        temp_config.provider or config.provider or config.default_provider)
+        temp_config.provider or config.provider or config.default_provider, temp_config.model)
 
     -- Spoiler protection, message side (spoiler_posture_plan.md §3, B3/B4): resolve
     -- the request-layer posture for this action so prompts carrying
@@ -5424,8 +5816,12 @@ if prune_book_text then
     -- research > book > global; skip_spoiler = true opts out; book/highlight
     -- contexts only. B4: prefer the live position over the (possibly scrubbed)
     -- metadata table so the nudge keeps its progress-bounded variant.
+    -- (A highlight-shaped run of NO book, B829: nothing to protect and no
+    -- position. One of another book than the open one: that book's saved
+    -- place from the extraction above, never the open book's, B874.)
     if context ~= "general" and context ~= "library"
-            and not (prompt and prompt.skip_spoiler == true) then
+            and not (prompt and prompt.skip_spoiler == true)
+            and not (context == "highlight" and config.features and config.features._xray_entry_book == false) then
         local sp = BookSettings.resolveSpoilerPosture(per_book_ds, config.features,
             { session = temp_config.features and temp_config.features._spoiler_free_active })
         if sp.protected then
@@ -5433,8 +5829,10 @@ if prune_book_text then
             if not message_data.reading_progress then
                 message_data.reading_progress =
                     (message_data.book_metadata and message_data.book_metadata.reading_progress)
-                    or (ui and ui.document and require("koassistant.request.context_extractor")
-                        :new(ui):getReadingProgress().formatted)
+                    or (ui and ui.document and not is_file_browser_target
+                        and require("koassistant.request.context_extractor")
+                            :new(ui):getReadingProgress().formatted)
+                    or nil
             end
         end
     end
@@ -5500,6 +5898,12 @@ if prune_book_text then
     temp_config.features._research_mode_active = research_mode_active or nil
     local action = prompt._action or prompt  -- Use underlying action if available
     buildUnifiedRequestConfig(temp_config, domain_context, action, plugin)
+    -- The answer language once more at the request's end (B891): a built-in
+    -- action tapped with nothing typed. The prompt as this request sends it
+    -- (an X-Ray's, a section's) says whether it names a language itself;
+    -- BookToolRunner.queryWith puts the line on the wire of the first request
+    temp_config.features._answer_language_line = require("koassistant.prompts.system_prompts").answerLanguageLine(
+        prompt, temp_config.system and temp_config.system.response_language, additional_input)
 
     -- Capture the original action ID before any prompt modifications (for cache save)
     local original_action_id = prompt and prompt.id
@@ -5787,7 +6191,14 @@ if prune_book_text then
             if has_additional_input then
                 history:addUserMessage(additional_input, false)
             end
-            history:addAssistantMessage(display_answer, ConfigHelper:getModelInfo(temp_config), reasoning, ConfigHelper:buildDebugInfo(temp_config), web_search_used)
+            if temp_config._machine_answer then
+                -- no model wrote it: the translator's name where a model's stands
+                local MachineTranslate = require("koassistant.request.machine_translate")
+                history:addAssistantMessage(display_answer, MachineTranslate.LABEL, nil,
+                    MachineTranslate.debugInfo(temp_config._machine_answer), nil)
+            else
+                history:addAssistantMessage(display_answer, ConfigHelper:getModelInfo(temp_config), reasoning, ConfigHelper:buildDebugInfo(temp_config), web_search_used)
+            end
 
             -- Determine if book text was provided (for cache metadata tracking)
             -- Includes incremental text for update scenarios
@@ -6284,6 +6695,21 @@ if prune_book_text then
             -- values then, and a pin made from the chat carries them as stamps
             history.data_kinds = require("koassistant.ui.data_access").carriedKinds(message_data)
             history.provider = temp_config.provider
+            -- A page that was translated is the text around what you tap, though
+            -- the request carried it as its selection: it goes on the chat's
+            -- record, so a chat saved from it and continued with another
+            -- provider asks for it (after a machine translation that is every
+            -- continuation: the first provider it reaches is an AI's)
+            if temp_config.features and temp_config.features.is_full_page_translate then
+                local with_page = {}
+                for k, v in pairs(message_data) do with_page[k] = v end
+                with_page.page_text = highlightedText
+                history.data_kinds = require("koassistant.ui.data_access").carriedKinds(with_page)
+            end
+            -- a translation no model wrote was answered by the translator (B785)
+            if temp_config._machine_answer then
+                history.provider = require("koassistant.request.machine_translate").PROVIDER
+            end
 
             -- Carry layer 3(iii): the pre-create fold ask already ran (Step 0)
             -- — an accepted fold now executes against the freshly written
@@ -7224,12 +7650,9 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
             configuration.features._session_ctx_spoiler_limit = nil
             configuration.features._session_ctx_label_stale = nil
             -- An allowance for one chat (the Send's question) is that chat's: a
-            -- new dialog starts
-            -- without it. The X-Ray chat grants its own right before it opens
-            -- this dialog, on a config of its own, and keeps it
-            if not is_xray_chat then
-                configuration.features._data_once = nil
-            end
+            -- new dialog starts without it. The X-Ray chat's too: it is asked
+            -- at its Send, not before this dialog opens (B839)
+            configuration.features._data_once = nil
             -- Quick-controls chip state (controls_parity_plan.md §2/§9): same
             -- config-resident lifecycle as the scope pick — survives a refresh
             -- via the marker, cleared on a fresh open — then SEEDED from the
@@ -7365,10 +7788,19 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
         -- For file browser context, get the document path from configuration
         if configuration.features.book_metadata.file then
             document_path = configuration.features.book_metadata.file
+            -- a chat about a book that is not the one on screen records what
+            -- was: another book, or the file browser (as a general chat does)
+            launch_context = require("koassistant.ui.window_chat").launchContext(document_path)
         end
         logger.dbg("KOAssistant: File browser context - title: " .. (book_metadata.title or "nil") .. ", author: " .. (book_metadata.author or "nil"))
     else
         logger.dbg("KOAssistant: No metadata available in either context")
+        -- a chat about text selected in a window of no book (a general or a
+        -- library chat's): its record says which book was open, as a general
+        -- chat's does
+        if configuration and configuration.features and configuration.features._xray_entry_book == false then
+            launch_context = require("koassistant.ui.window_chat").launchContext(nil)
+        end
     end
 
     -- AI-facing copy of the book identity: apply the per-book AI title/author override
@@ -7711,7 +8143,12 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
                             end
                         end
 
-                        showResponseDialog(_(action.text), history, highlighted_text, addMessage, temp_config, document_path, plugin, book_metadata, launch_context, ui_instance)
+                        -- (a chat about text selected in a general or a library
+                        -- chat's window is that store's: B829)
+                        showResponseDialog(_(action.text), history, highlighted_text, addMessage, temp_config,
+                            document_path or (configuration.features._xray_entry_book == false
+                                and configuration.document_path or nil),
+                            plugin, book_metadata, launch_context, ui_instance)
                     else
                         closeLoadingDialog()
                         local error_msg = temp_config_or_error or "Unknown error"
@@ -7723,6 +8160,16 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
                 if xray_context_prefix then
                     configuration.features = configuration.features or {}
                     configuration.features._xray_context_prefix = xray_context_prefix
+                    -- (text selected in a window: the note, for an action
+                    -- that answers about the words; a translation and a
+                    -- dictionary-shaped answer take none, as from the menu's
+                    -- own rows. How much of the window's text goes with it is
+                    -- settled at the dispatch, after its question.)
+                    if configuration.features._window_chat then
+                        local WC = require("koassistant.ui.window_chat")
+                        configuration.features._xray_context_prefix = WC.takesNote(action)
+                            and WC.prefix(configuration.features._window_chat, nil, document_path == nil) or nil
+                    end
                 end
 
                 -- Thread the session Web chip into this action dispatch: actions with
@@ -9119,6 +9566,13 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
                 -- State is CONFIG-RESIDENT (_session_scope / _session_highlight_context —
                 -- no dialog locals, 60-upvalue cap). Structural inapplicability hides the
                 -- chip; consent problems explain at row level (Tools-chip pattern).
+                -- A chat about text selected in a window (B824): how much of the
+                -- WINDOW's text goes along, whatever book is open or none
+                if configuration.features._window_chat then
+                    return require("koassistant.ui.window_chat").chip(configuration, {
+                        plugin = plugin, ui = ui_instance, path = document_path,
+                        emoji = enable_emoji, refresh = refreshInputDialog })
+                end
                 if not (chips_book_or_highlight and has_open_book) then return nil end
                 -- X-Ray chat: pseudo-selection — ambient context and book scope are both
                 -- excluded there by design (structural, like the highlight branch's
@@ -9680,6 +10134,24 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
                     if require("koassistant.request.attachments").hasType("notebook") then
                         da_kinds[#da_kinds + 1] = "notebook"
                     end
+                    -- A chat about an X-Ray entry sends the entry: what its X-Ray
+                    -- was built from is asked for here, where it goes out, never
+                    -- to open this window (B839); Cancel keeps what was typed
+                    do
+                        local xr_kinds, xr_amounts = require("koassistant.ui.data_access").xrayChatKinds(
+                            xray_context_prefix and highlighted_text and {
+                                _xray_context_prefix = xray_context_prefix,
+                                _window_chat = configuration.features._window_chat,
+                                _xray_chat_kinds = configuration.features._xray_chat_kinds,
+                                _xray_chat_highlights = configuration.features._xray_chat_highlights,
+                            } or nil, nil, send_rv and send_rv.provider
+                                or require("koassistant.ui.dialogs").effectiveDispatchProvider(
+                                    configuration.features, nil, configuration.provider))
+                        for _k, need in ipairs(xr_kinds or {}) do
+                            da_kinds[#da_kinds + 1] = need
+                            da_amounts[need.kind] = xr_amounts[need.kind]
+                        end
+                    end
                     -- The text around the selection (a highlight chat's ambient
                     -- context), optional: the Send goes on without it
                     local amb_w = configuration.features._selection_context_window
@@ -10043,7 +10515,22 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
                         end
                         -- Inject X-Ray context framing before selected text (explains source)
                         if xray_context_prefix then
-                            table.insert(parts, xray_context_prefix)
+                            local send_prefix = xray_context_prefix
+                            -- Text selected in a window (B824): the note with as
+                            -- much of the window's text as the context chip says
+                            -- now, where that may go to this Send's provider; the
+                            -- kinds that text was made from go on the chat's record
+                            if configuration.features._window_chat then
+                                local wc_prefix, wc_kinds = require("koassistant.ui.window_chat").requestPrefix(
+                                    configuration.features,
+                                    send_rv and send_rv.provider
+                                        or require("koassistant.ui.dialogs").effectiveDispatchProvider(
+                                            configuration.features, nil, configuration.provider),
+                                    document_path, ui_instance)
+                                send_prefix = wc_prefix or send_prefix
+                                configuration.features._xray_chat_kinds = wc_kinds
+                            end
+                            table.insert(parts, send_prefix)
                             table.insert(parts, "")
                         end
                         table.insert(parts, "Selected text:")
@@ -10332,7 +10819,9 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
                     configuration.features._xray_chat_active = is_xray_chat or nil
                     -- Launch tag (device round 2): lets future surfaces group
                     -- X-Ray-launched chats; persisted with the chat, restored on resume
-                    history.launched_from = is_xray_chat and "xray_chat" or nil
+                    -- (a chat about text selected in another window names that window's kind)
+                    history.launched_from = is_xray_chat
+                        and require("koassistant.ui.window_chat").launchedFrom(configuration.features._window_chat) or nil
                     -- The chat's record: the kinds its context carried (a tools run
                     -- reads the book's text) and the provider it goes to
                     do
@@ -10393,7 +10882,12 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
                             end
 
                             closeLoadingDialog()
-                            showResponseDialog(_("Chat"), history, highlighted_text, addMessage, configuration, document_path, plugin, book_metadata, launch_context, ui_instance)
+                            -- (a chat about text selected in a general or a library
+                            -- chat's window is that store's: B829)
+                            showResponseDialog(_("Chat"), history, highlighted_text, addMessage, configuration,
+                                document_path or (configuration.features._xray_entry_book == false
+                                    and configuration.document_path or nil),
+                                plugin, book_metadata, launch_context, ui_instance)
                         else
                             closeLoadingDialog()
                             -- Input safety net S2: on a failure OR a user cancel, point at
@@ -11153,7 +11647,9 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
         elseif input_context == "book_filebrowser" then
             dialog_title = _("KOAssistant: Book (not open)")
         elseif input_context == "xray_chat" then
-            dialog_title = _("KOAssistant: X-Ray Chat")
+            dialog_title = configuration.features._window_chat
+                and require("koassistant.ui.window_chat").dialogTitle(configuration.features._window_chat)
+                or _("KOAssistant: X-Ray Chat")
         else
             dialog_title = _("KOAssistant Actions")
         end
@@ -11193,15 +11689,6 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
             input_dialog:onCloseKeyboard()
             local gear_menu
             local gear_buttons = {
-                {{ text = _("Quick Settings"), callback = function()
-                    UIManager:close(gear_menu)
-                    if plugin then
-                        plugin:onKOAssistantAISettings(function()
-                            plugin:updateConfigFromSettings()
-                            refreshInputDialog()
-                        end)
-                    end
-                end }},
                 {{ text = _("Choose and Sort Actions…"), callback = function()
                     UIManager:close(gear_menu)
                     if not plugin then return end
@@ -11224,15 +11711,14 @@ local function showChatGPTDialog(ui_instance, highlighted_text, config, prompt_t
             -- Your model first (B346): the highlight menu's model button. The
             -- list stacks on this menu; a pick switches your model for good,
             -- then the menu closes and the dialog reopens on it (the chips can
-            -- change with the model)
+            -- change with the model). Quick Settings after it. The two rows
+            -- are every sending window's (ModelSwitch.gearRows, B806)
             if plugin then
-                local ModelSwitch = require("koassistant.ui.model_switch")
-                table.insert(gear_buttons, 1, {{ text = ModelSwitch.label(plugin), callback = function()
-                    ModelSwitch.show(plugin, function()
-                        UIManager:close(gear_menu)
-                        refreshInputDialog()
-                    end)
-                end }})
+                local top = require("koassistant.ui.model_switch").gearRows(plugin, {
+                    close = function() UIManager:close(gear_menu) end,
+                    after = function() refreshInputDialog() end,
+                })
+                for i = #top, 1, -1 do table.insert(gear_buttons, 1, top[i]) end
             end
             -- Input safety net: recover the last typed input after a failed/cancelled send
             -- or a wrong-options mistap (stashed on plugin._last_input at Send). Only shown
@@ -11877,34 +12363,34 @@ end
 local function predGroupsMenu(opts, groups, title)
     local Menu = require("ui/widget/menu")
     local items = {}
+    -- One row for every list of results (the browser's builder): a line of
+    -- description under each name, or the names alone (B906)
+    local XrayBrowser = require("koassistant.xray.xray_browser")
+    local described = XrayBrowser.describedRows(opts.config and opts.config.features)
     for _g, g in ipairs(groups) do
-        table.insert(items, {
-            text = g.direction == "later" and T(_("From %1 (later in the series)"), g.title)
-                or T(_("From %1"), g.title),
-            bold = true,
-            separator = true,
-            callback = function() end,
-        })
+        table.insert(items, XrayBrowser.headingRow(
+            g.direction == "later" and T(_("From %1 (later in the series)"), g.title)
+                or T(_("From %1"), g.title), described))
         for _r, ghit in ipairs(g.rows) do
             local captured = ghit
             local match_label = captured.category_label or ""
             if captured.match_field == "alias" then
                 match_label = match_label .. " (" .. _("alias") .. ")"
             end
-            table.insert(items, {
-                text = "  " .. captured.name,
-                mandatory = match_label,
-                mandatory_dim = true,
-                callback = function()
-                    showPredecessorEntity{
-                        ui = opts.ui, config = opts.config, plugin = opts.plugin,
-                        book_metadata = opts.book_metadata,
-                        cleanup_widgets = opts.cleanup_widgets,
-                        document_path = opts.document_path,
-                        hit = captured,
-                    }
-                end,
-            })
+            local row = XrayBrowser.resultRow({
+                name = captured.name, item = captured.item, category_key = captured.category_key,
+                label = match_label, match_field = captured.match_field, indent = true,
+            }, described)
+            row.callback = function()
+                showPredecessorEntity{
+                    ui = opts.ui, config = opts.config, plugin = opts.plugin,
+                    book_metadata = opts.book_metadata,
+                    cleanup_widgets = opts.cleanup_widgets,
+                    document_path = opts.document_path,
+                    hit = captured,
+                }
+            end
+            table.insert(items, row)
         end
     end
     local next_book = nextLaterBook(opts)
@@ -11928,6 +12414,7 @@ local function predGroupsMenu(opts, groups, title)
         items_font_size = 18,
         items_mandatory_font_size = 14,
     }
+    require("koassistant.ui.list_rows").fit(results_menu)
     if opts.cleanup_widgets then
         table.insert(opts.cleanup_widgets, results_menu)
     end
@@ -12160,6 +12647,13 @@ local function showCrossSectionResults(grouped_results, query, ui, config, plugi
     end
 
     local items = {}
+    -- One row for every list of results (the browser's builder): a line of
+    -- description under each name, for an entry found by its text the
+    -- sentence that holds the match; or the names alone (B906)
+    local XrayBrowser = require("koassistant.xray.xray_browser")
+    local described = XrayBrowser.describedRows(config and config.features)
+    local holds = described and type(query) == "string" and query ~= ""
+        and XrayParser.searchMatcher(query) or nil
     -- "Add as alias…" first, as on the browser's results list (ref #63): a
     -- book with section X-Rays lands here instead, and a name worth adding
     -- usually hits the entry it belongs to (a first name inside a full name).
@@ -12202,13 +12696,8 @@ local function showCrossSectionResults(grouped_results, query, ui, config, plugi
         if group.in_range then
             header_label = "▸ " .. header_label
         end
-        table.insert(items, {
-            text = header_label,
-            bold = true,
-            dim = false,
-            separator = true,
-            callback = function() end, -- non-tappable but needs callback for Menu
-        })
+        -- (a row that does nothing: KOReader's list needs a callback)
+        table.insert(items, XrayBrowser.headingRow(header_label, described))
 
         -- Result items under this section
         for _idx2, result in ipairs(group.results) do
@@ -12223,52 +12712,52 @@ local function showCrossSectionResults(grouped_results, query, ui, config, plugi
             local captured_group = group
             local captured_result = result
             local captured_name = item_name
-            table.insert(items, {
-                text = "  " .. item_name,
-                mandatory = match_label,
-                mandatory_dim = true,
-                callback = function()
-                    -- Open that section's X-Ray browser at this item
-                    local best = {
-                        entry = captured_group.cache_entry,
-                        key = captured_group.key,
-                        is_section = captured_group.is_section,
-                        label = captured_group.label,
-                    }
-                    local data = XrayParser.parse(captured_group.cache_entry.result)
-                    if not data then return end
-                    local XrayBrowser = openXrayBrowserFromCache(
-                        ui, data, captured_group.cache_entry, config, plugin, book_metadata, best,
-                        cleanup_widgets, document_path)
-                    XrayBrowser:showItemDetail(
-                        captured_result.item, captured_result.category_key, captured_name)
-                end,
-            })
+            local row = XrayBrowser.resultRow({
+                name = item_name, item = result.item, category_key = result.category_key,
+                label = match_label, match_field = result.match_field, holds = holds, indent = true,
+            }, described)
+            row.callback = function()
+                -- Open that section's X-Ray browser at this item
+                local best = {
+                    entry = captured_group.cache_entry,
+                    key = captured_group.key,
+                    is_section = captured_group.is_section,
+                    label = captured_group.label,
+                }
+                local data = XrayParser.parse(captured_group.cache_entry.result)
+                if not data then return end
+                local browser = openXrayBrowserFromCache(
+                    ui, data, captured_group.cache_entry, config, plugin, book_metadata, best,
+                    cleanup_widgets, document_path)
+                browser:showItemDetail(
+                    captured_result.item, captured_result.category_key, captured_name)
+            end
+            table.insert(items, row)
         end
     end
 
     -- Carried group (S1, ref #90): the main ledger's matches, one section
     -- like the artifact groups; a row opens the stub's carried-detail page
     if carried and carried.hits and #carried.hits > 0 then
-        table.insert(items, {
-            text = _("Carried from earlier books"),
-            bold = true,
-            dim = false,
-            separator = true,
-            callback = function() end,
-        })
+        table.insert(items, XrayBrowser.headingRow(_("Carried from earlier books"), described))
+        -- With a line of description the row's end names the source as the
+        -- carried lists do ("Book 2" in a series, the title otherwise)
+        local src_label = described
+            and require("koassistant.books.book_groups").carriedSourceLabeler(document_path) or nil
         for _idx2, sh in ipairs(carried.hits) do
             local captured_sh = sh
-            table.insert(items, {
-                text = "  " .. captured_sh.stub.name,
-                mandatory = require("koassistant.xray.xray_browser").fitSourceTitle(
-                    "  " .. captured_sh.stub.name, captured_sh.source_title),
-                mandatory_dim = true,
-                callback = function()
-                    openCarriedStubDetail(ui, carried.data, config, plugin, book_metadata,
-                        cleanup_widgets, document_path, captured_sh.stub_idx, captured_sh.stub)
-                end,
-            })
+            local row = XrayBrowser.resultRow({
+                name = captured_sh.stub.name, item = captured_sh.stub, category_key = captured_sh.category_key,
+                label = described and (src_label(captured_sh.stub)) or nil,
+                names_label = not described and XrayBrowser.fitSourceTitle(
+                    "  " .. captured_sh.stub.name, captured_sh.source_title) or nil,
+                match_field = captured_sh.match_field, holds = holds, indent = true,
+            }, described)
+            row.callback = function()
+                openCarriedStubDetail(ui, carried.data, config, plugin, book_metadata,
+                    cleanup_widgets, document_path, captured_sh.stub_idx, captured_sh.stub)
+            end
+            table.insert(items, row)
         end
     end
 
@@ -12288,6 +12777,7 @@ local function showCrossSectionResults(grouped_results, query, ui, config, plugi
         -- No close_callback (Menu calls it after EVERY item tap, not just X button)
         -- No onReturn (hides the return arrow; X button works via Menu's default onClose)
     }
+    require("koassistant.ui.list_rows").fit(results_menu)
 
     -- Add results menu to cleanup list so browser can close it during book text search
     if cleanup_widgets then
@@ -12695,6 +13185,12 @@ local function handleLocalXrayLookup(ui, query, document_path, book_metadata, co
     -- context only when it IS the target book — chat-launched lookups can
     -- target a book other than the one the reader has open (2026-08-13)
     if doc and doc.file ~= document_path then doc = nil end
+
+    -- An imported story guide (B840) answers as its reader's place and
+    -- settings are now: brought there before anything is looked up in it
+    if doc and plugin then
+        require("koassistant.xray.story_guide_import").settle(plugin, document_path)
+    end
 
     -- Card target (round 19): the entity card already resolved ONE entity —
     -- its "full entry" tap must open exactly that one, never a re-search
@@ -13186,6 +13682,8 @@ local function handleLocalAction(handler_name, ui, highlighted_text, document_pa
                     writer = true,
                     note = true,
                     xray = xray_data,
+                    book = book_info and book_info.file,
+                    ui = ui,
                     state = state,
                     actions = {
                         { text = _("Generate"), callback = function()
@@ -13265,16 +13763,31 @@ local function executeDirectAction(ui, action, highlighted_text, configuration, 
     -- different book than the open one, so its identity beats the live
     -- document (device 2026-08-13: wrong-book lookups)
     local forced_path = opts and opts.document_path
+    -- A run whose configuration names its own book (B829: text selected in a
+    -- window is that window's book's, whatever book is open; a re-run from the
+    -- answer's window copies the configuration and so stays that book's). And
+    -- one that belongs to NO book (text selected in a general or a library
+    -- chat's window): the open book is not its book, and its chat goes to
+    -- that store.
+    local named_book = configuration and configuration.features and configuration.features._xray_entry_book
+    local no_book_store = nil
+    if named_book == false then
+        no_book_store = configuration.document_path == "__LIBRARY_CHATS__" and "__LIBRARY_CHATS__"
+            or "__GENERAL_CHATS__"
+        forced_path = nil
+    elseif not forced_path and type(named_book) == "string" and named_book ~= "" then
+        forced_path = named_book
+    end
     -- A book-level request about another book than the open one (a Regenerate
     -- or an action from a Book Hub or group hub beside an open book) is that
     -- book's: book-level entries set book_metadata for their target (B387)
-    if not forced_path and ui and ui.document and configuration and configuration.features
+    if not forced_path and not no_book_store and ui and ui.document and configuration and configuration.features
             and configuration.features.is_book_context then
         local target = configuration.features.book_metadata and configuration.features.book_metadata.file
         if target and target ~= ui.document.file then forced_path = target end
     end
 
-    if ui and ui.document and (not forced_path or ui.document.file == forced_path) then
+    if not no_book_store and ui and ui.document and (not forced_path or ui.document.file == forced_path) then
         local props = ui.doc_props or {}
         document_path = ui.document.file
 
@@ -13308,7 +13821,8 @@ local function executeDirectAction(ui, action, highlighted_text, configuration, 
     end
 
     -- Fallback for file browser actions: no open document but book metadata has file path
-    local cfg_metadata = configuration and configuration.features and configuration.features.book_metadata
+    local cfg_metadata = not no_book_store and configuration and configuration.features
+        and configuration.features.book_metadata or nil
     if not document_path and cfg_metadata and cfg_metadata.file then
         document_path = cfg_metadata.file
     end
@@ -13321,10 +13835,15 @@ local function executeDirectAction(ui, action, highlighted_text, configuration, 
         }
     end
     -- Forced path with no matching metadata source: read the book's own
-    -- sidecar props (the stale global book_metadata may name a THIRD book)
+    -- sidecar props (the stale global book_metadata may name a THIRD book).
+    -- A book that was never opened has none in its sidecar: KOReader's own
+    -- chain fills in (effectiveProps), as it does for the input window of a
+    -- chat about such a book. Without it the run's book was "a book with no
+    -- title in its metadata", which a request now says wherever an action on
+    -- words of that book's window names its book (B861).
     if forced_path and not book_metadata then
         local ds = SafeDocSettings.resolve(forced_path, ui)
-        local props = SafeDocSettings.overlayCustomProps(ds and ds:readSetting("doc_props"), forced_path) or {}
+        local props = SafeDocSettings.effectiveProps(ds and ds:readSetting("doc_props"), forced_path, ui) or {}
         local author = props.authors
         if author and author:find("\n") then
             author = author:gsub("\n", ", ")
@@ -13349,8 +13868,18 @@ local function executeDirectAction(ui, action, highlighted_text, configuration, 
         book_metadata = require("koassistant.books.book_settings").applyMetadataOverride(book_metadata, override_ds)
     end
 
+    -- Text selected in a window, not in the book (B819), read here before the
+    -- dispatch consumes it: a run that ends with no answer, or that is no
+    -- request at all, takes that window's mark off
+    local window_selection = configuration and configuration.features
+        and configuration.features._window_selection
+
     -- Handle local-only actions (no AI call)
     if action.local_handler then
+        if window_selection then
+            configuration.features._window_selection = nil
+            if type(window_selection.clear) == "function" then window_selection.clear() end
+        end
         handleLocalAction(action.local_handler, ui, highlighted_text, document_path, book_metadata, configuration, plugin,
             opts and { note = opts.note } or nil)
         return
@@ -13363,6 +13892,9 @@ local function executeDirectAction(ui, action, highlighted_text, configuration, 
     -- "Try again without web search" offer); assigned beside retryDirect below.
     local retryDirect
     local retry_web_was_on = false
+    -- Whether this run is a machine translation (B785; assigned at the dispatch
+    -- below): one that fails offers the AI model beside trying again
+    local machine_direct = false
 
     -- Callback for when response is ready
     local function onComplete(history, temp_config_or_error)
@@ -13649,9 +14181,65 @@ local function executeDirectAction(ui, action, highlighted_text, configuration, 
                 end
                 return nil
             end
-            showResponseDialog(action.text, history, highlighted_text, addMessage, temp_config, document_path, plugin, book_metadata, nil, ui)
+            -- (a run of no book's: the window and the saved chat are that store's.
+            -- A chat that is not the open book's records what was on screen
+            -- when it was started: another book, or the file browser)
+            showResponseDialog(action.text, history, highlighted_text, addMessage, temp_config,
+                document_path or no_book_store, plugin, book_metadata,
+                require("koassistant.ui.window_chat").launchContext(document_path), ui)
         else
+            -- no answer: the selection's mark has nothing left to stand for
+            -- (the page's, or the one in the window the text was selected in)
+            if window_selection and type(window_selection.clear) == "function" then
+                window_selection.clear()
+            else
+                require("koassistant.ui.selection_mark").clear()
+            end
             local error_msg = temp_config_or_error or "Unknown error"
+            local cancelled = type(error_msg) == "string"
+                and (error_msg:find(_("Request cancelled by user."), 1, true)
+                    or error_msg:find("Request cancelled by user.", 1, true))
+            if machine_direct and not cancelled then
+                -- Google could not be reached, refused, or has no such
+                -- language: the way on is the AI model, one tap away
+                local failed
+                failed = ButtonDialog:new{
+                    title = error_msg,
+                    title_align = "left",
+                    buttons = {
+                        {
+                            { text = _("Close"), callback = function() UIManager:close(failed) end },
+                            { text = _("Try again"), callback = function()
+                                UIManager:close(failed)
+                                retryDirect()
+                            end },
+                        },
+                        {
+                            { text = _("Translate with AI"), callback = function()
+                                UIManager:close(failed)
+                                local again, variant = {}, {}
+                                for k, v in pairs(opts or {}) do again[k] = v end
+                                for k, v in pairs((opts and opts.run_variant) or {}) do variant[k] = v end
+                                variant.engine = "ai"
+                                again.run_variant = variant
+                                local function run()
+                                    executeDirectAction(ui, action, highlighted_text, configuration, plugin, again)
+                                end
+                                -- a page's text is asked for again: it goes to another recipient
+                                local cf = configuration and configuration.features
+                                if cf and cf.is_full_page_translate and plugin and plugin._withPageAccess then
+                                    cf._run_variant = variant
+                                    plugin:_withPageAccess(action, cf, configuration.provider, run)
+                                else
+                                    run()
+                                end
+                            end },
+                        },
+                    },
+                }
+                UIManager:show(failed)
+                return
+            end
             showRequestError(_("Error: ") .. error_msg, retryDirect, nil,
                 retry_web_was_on and { web = true } or nil)
         end
@@ -13849,9 +14437,17 @@ local function executeDirectAction(ui, action, highlighted_text, configuration, 
             quick_direct = rv.quick == true
         else
             local gf = (gather_config and gather_config.features) or {}
-            quick_direct = require("koassistant.books.book_settings").resolveQuickAnswerDefault(
-                require("koassistant.storage.doc_settings").resolve((gf.book_metadata or {}).file, ui)
-                    or (ui and ui.doc_settings), gf) == true
+            -- (the run's own book where it names one, B829: a window's book
+            -- beside another open book, or no book)
+            local quick_ds
+            if gf._xray_entry_book ~= nil then
+                local own = require("koassistant.books.book_settings").highlightRunBook(gf, ui)
+                quick_ds = own and require("koassistant.storage.doc_settings").resolve(own, ui) or nil
+            else
+                quick_ds = require("koassistant.storage.doc_settings").resolve((gf.book_metadata or {}).file, ui)
+                    or (ui and ui.doc_settings)
+            end
+            quick_direct = require("koassistant.books.book_settings").resolveQuickAnswerDefault(quick_ds, gf) == true
         end
     end
     if action.smart_retrieval == true
@@ -13876,6 +14472,18 @@ local function executeDirectAction(ui, action, highlighted_text, configuration, 
     -- Run option (B345): just-in-time, consumed from this config by handlePredefinedPrompt
     if opts and opts.run_variant and configuration and configuration.features then
         configuration.features._run_variant = opts.run_variant
+    end
+    -- Who translates this run (B785), by the dispatch's own resolver and book
+    if action.id == "translate" and configuration and configuration.features then
+        local mfile
+        if configuration.features._xray_entry_book ~= nil then
+            mfile = require("koassistant.books.book_settings").highlightRunBook(configuration.features, ui)
+        else
+            mfile = (ui and ui.document and ui.document.file)
+                or (configuration.features.book_metadata and configuration.features.book_metadata.file)
+        end
+        machine_direct = require("koassistant.books.book_settings").resolveTranslateEngine(
+            mfile and SafeDocSettings.resolve(mfile, ui) or nil, configuration.features) == "machine"
     end
     handlePredefinedPrompt(action, highlighted_text, ui, configuration, nil, plugin, nil, onComplete, book_metadata)
 end
@@ -14100,6 +14708,7 @@ local function launchArtifactChat(user_question, artifact_content, artifact_type
                 features = configuration.features, provider = nb_provider, path = document_path, ui = ui,
                 book = nb_book, kinds = { "notebook" }, action_name = _("Chat about this notebook"),
                 amounts = { notebook = _("your notebook for this book") },
+                on_cancel = opts.on_cancel,
             }, function()
                 configuration.features._run_variant = run_variant
                 launchArtifactChat(user_question, artifact_content, artifact_type_name, ui,
@@ -14134,6 +14743,7 @@ local function launchArtifactChat(user_question, artifact_content, artifact_type
                     annotations = T(_("this %1, built with your notes"), what),
                     notebook = T(_("this %1, built with your notebook"), what),
                 },
+                on_cancel = opts.on_cancel,
             }, function()
                 configuration.features._run_variant = run_variant
                 launchArtifactChat(user_question, artifact_content, artifact_type_name, ui,
@@ -14141,6 +14751,21 @@ local function launchArtifactChat(user_question, artifact_content, artifact_type
             end)
             return
         end
+    end
+
+    -- Every question is answered: what the caller kept open for a Cancel (the
+    -- box the question was typed in, the result's window) closes now, and the
+    -- request starts once that is off the screen (B839)
+    if opts and opts.before_send then
+        local close = opts.before_send
+        opts.before_send = nil
+        close()
+        UIManager:scheduleIn(0.1, function()
+            configuration.features._run_variant = run_variant
+            launchArtifactChat(user_question, artifact_content, artifact_type_name, ui,
+                configuration, plugin, book_metadata, opts)
+        end)
+        return
     end
 
     -- Create history with artifact type as prompt_action for title generation
@@ -14296,6 +14921,11 @@ return {
     showQuickPresetNudge = showQuickPresetNudge,
     quickPresetNudgeLabel = quickPresetNudgeLabel,
     applyQuickReplyOverrides = applyQuickReplyOverrides,
+    -- Exported for the chat window's model row (B806) and for the reply send's
+    -- runtime self-require
+    privateChatConfig = privateChatConfig,
+    replyView = replyView,
+    replyTarget = replyTarget,
     quickPresetForces = quickPresetForces,
     quickToolsOff = quickToolsOff,
     showAttachMenu = showAttachMenu,

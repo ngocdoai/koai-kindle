@@ -29,9 +29,11 @@ end)
 
 T:test("no picks restores the curated ladder and default", function()
     local default = ModelLists.applyCodexAccountTiers(nil)
-    T:assertEqual(default, "gpt-5.6-terra")
+    -- The curated default moved to 6-luna upstream (2026-12-08: 5.6 Terra
+    -- leaves Codex 2026-12-23; its successor 6.1 Terra needs a paid plan)
+    T:assertEqual(default, "gpt-6-luna")
     T:assertEqual(ModelLists._tiers.flagship.openai_codex, "gpt-6.1-sol")
-    T:assertEqual(ModelLists.openai_codex[1], "gpt-5.6-terra")
+    T:assertEqual(ModelLists.openai_codex[1], "gpt-6-luna")
     local seen = 0
     for _idx, m in ipairs(ModelLists.openai_codex) do
         if m == "gpt-7-terra" then seen = seen + 1 end

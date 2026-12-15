@@ -59,7 +59,7 @@ To reorder, hold a book on the hub: **↑** and **↓** move it one place and th
 
 The Groups list (Settings → Groups) shows every group with "Kind · N books" beside it, and an icon per kind if you turn on Settings → Display Settings → Emoji → Emoji Menu Icons. Tap a group for its hub. Hold it for **↑** and **↓** to move it in the list, **Kind: …**, **Group settings…**, **Rename…** and **Delete group…**. Deleting a group never touches the books or their artifacts; only the grouping is removed.
 
-The title-bar ☰ menu repeats the create rows and adds **Sort groups…**: **By name** or **By kind, then name**. A sort reorders the list once; you can still move groups by hand afterwards.
+The title-bar ☰ menu repeats the create rows and adds **Sort groups…** (**By name** or **By kind, then name**) and **Quick Settings**. A sort reorders the list once; you can still move groups by hand afterwards.
 
 ## The Group Hub
 
@@ -70,7 +70,7 @@ A full-screen page per group: the title is the group's name, the subtitle its au
 - The books in order. Tap one for its Book Hub; hold it to move, open or remove it. The open book is marked "open", a book whose file is gone "(missing)".
 - The add rows.
 
-The ☰ menu has the add rows, **Kind: …**, **Rename…** and **Delete group…**; the bottom-left up-arrow goes to the Groups list.
+The ☰ menu has the add rows, **Kind: …**, **Rename…**, **Delete group…** and **Quick Settings**; the bottom-left up-arrow goes to the Groups list.
 
 Other ways in: the **Group** row of a book's Book Settings or Book Hub (a **Which group?** chooser when the book is in several groups), the **Group Hub** button of the Quick Actions panel (shown only when the open book is in a group), the **→ Group** button in the window of a grouped book's saved artifact (a summary, an analysis and the like), and **Group hub…** in the group's member list (see [Moving between the group's X-Rays](#moving-between-the-groups-x-rays)). A grouped book's Book Hub has a bottom-left up-arrow back to its Group Hub.
 
@@ -78,7 +78,7 @@ Other ways in: the **Group** row of a book's Book Settings or Book Hub (a **Whic
 
 A group can hold values for many of the settings a book can, so a series is set up once:
 
-- **Domain**, **Research mode**, **Background** and **Spoiler protection**;
+- **Domain**, **Research mode**, **Background**, **Spoiler protection** and **Image style** (one look for the pictures of all its books, [Image Generation](Image-Generation#a-books-own-style));
 - under **X-Ray ▸**: **Automatic X-Ray**, **New X-Ray preset**, **New X-Ray categories** (with Current State), **New X-Ray depth**, **New X-Ray type**, **Checkpoint spacing** and **Carried entries**;
 - under **Privacy & Data ▸**: **Book text**, **Highlights**, **Annotation notes**, **Notebook** and **Text around what you tap**, each Not set, Allow or Never. A group's Never keeps that kind of every member out of every request, trusted providers included, as a book's own Never does ([Privacy and Data](Privacy-and-Data#group-values));
 - under **Languages ▸**: the AI response language, translation language, dictionary language and book text language.
@@ -124,7 +124,7 @@ Carried entries belong to the book's main X-Ray: a section X-Ray or an archived 
 Tap a carried entry for its page: its name and role, its other names, the book it comes from and its description there, the lines other books left on it ("From earlier books:"), and a closing note that it has not been seen in this book yet and is linked on its own when an update names it. Its buttons:
 
 - **Open in *Title*'s X-Ray**: the entry in the book it comes from, when that book's X-Ray still has it.
-- **Link to an entry of this book…**: for a name that changed between books (a short name here, the full name carried). Pick the entry (from the same category; a long category has a name filter); it takes the carried entry's names and its history, and the row leaves the carried list. Free: nothing is sent.
+- **Link to an entry of this book…**: for a name that changed between books (a short name here, the full name carried). Pick the entry (from the same category; a long category has a name filter): each is listed with its role, a line of its description and its first other name at the end of the row, which tells two similar entries apart. The entry you pick takes the carried entry's names and its history, and the row leaves the carried list. Free: nothing is sent.
 - **Add as a new entry**: after a confirm, it becomes an entry of this book's X-Ray. It stays an entry across checkpoint installs and rebuilds until you move it back with **Move back to carried list** in the entry's **More…** popup.
 - **Remove**: takes it off this book's carried list for good. Neither the automatic carry nor a checkpoint install brings it back; adding it again by hand from the other book's entry does.
 - **←** goes back to the list the page was opened from; **◀** and **▶** step through that list.

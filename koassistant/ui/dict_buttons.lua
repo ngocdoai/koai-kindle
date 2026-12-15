@@ -31,10 +31,13 @@ function DictButtons.rowGroup(index)
     return "koassistant_dict_row" .. tostring(math.ceil(index / DictButtons.PER_ROW))
 end
 
---- Button label: action display text + our " (KOA)" suffix, unless the reader
---- unticked it for the dictionary popup (`features`, B348).
-function DictButtons.label(display_text, features)
-    return require("koassistant.core.constants").koaLabel(tostring(display_text), "dictionary", features)
+--- Button label: action display text + our " (KOA)" suffix, by the reader's
+--- choice for the dictionary popup (`features`: every button, only a name
+--- KOReader has too, never; B348, B875). `action` = the action the button
+--- runs, whose plain name the middle choice goes by (nil = a button that is
+--- no action, named by `display_text`).
+function DictButtons.label(display_text, features, action)
+    return require("koassistant.core.constants").koaLabel(tostring(display_text), "dictionary", features, action)
 end
 
 --- Static spec scaffold for `addToDictButtons` (caller attaches show_func/callback,
@@ -43,7 +46,7 @@ end
 function DictButtons.scaffold(action, index, display_text, features)
     return {
         id = DictButtons.specId(index, action.id),
-        text = DictButtons.label(display_text, features),
+        text = DictButtons.label(display_text, features, action),
         font_bold = true,
         conditional = true,
         row_group = DictButtons.rowGroup(index),
@@ -68,6 +71,12 @@ end
 --- action needs an X-Ray cache (so the lookup is skipped for normal actions).
 --- Non-reader-lookup flag consumption is a side-effect handled by the caller.
 function DictButtons.shouldShow(popup, action, has_document, has_xray_fn)
+    -- (the chat button is about what the window shows, a Wikipedia article
+    -- too, where there is something shown; the actions are about the
+    -- looked-up word and stay off Wikipedia popups)
+    if action.local_handler == "lookup_chat" then
+        return DictButtons.shownDefinition(popup) ~= nil
+    end
     if popup.is_wiki then return false end                       -- never on Wikipedia popups
     if not popup.word or popup.word == "" then return false end  -- skip no-result windows
     if action.requires_open_book and not has_document then return false end
@@ -77,23 +86,309 @@ function DictButtons.shouldShow(popup, action, has_document, has_xray_fn)
     return true
 end
 
+-- How long a window's description, handed over with a lookup, waits on the
+-- dictionary module for that lookup's window (KOReader looks a word up off
+-- the main loop; a slow device takes seconds)
+local LOOKUP_WINDOW_SECONDS = 30
+
+--- The description of the window a looked-up word stands in
+--- (`_koassistant_lookup_window`, ChatGPTViewer.windowAt's), where it is THIS
+--- lookup's (B857): handed over with this very word and, while it still waits
+--- on the dictionary module, a moment ago. A lookup that never reached a
+--- window (cancelled while KOReader searched) leaves its description behind;
+--- it must not become the context of a later lookup of the same word on the
+--- book's page. Pure.
+-- @param window any what stands there
+-- @param word string the word being looked up
+-- @param now number|nil the time, to judge its age by (nil = not judged: it
+--   was taken over by its window already)
+-- @return table|nil
+function DictButtons.lookupWindowFor(window, word, now)
+    if type(window) ~= "table" or window.for_word ~= word then return nil end
+    if now and type(window.at) == "number" and now - window.at > LOOKUP_WINDOW_SECONDS then return nil end
+    return window
+end
+
 --- Consume the pending non-reader-lookup flag once, transferring it from the
 --- dictionary onto the popup. Idempotent: a later call (e.g. a pagination/resize
 --- rebuild) keeps the value already captured for this popup. `dict` may be nil.
 --- Also transfers `_koassistant_lookup_book` (the originating surface's own
 --- book, set by chat-viewer/selection-popup lookups) so the X-Ray button can
---- target the chat's book instead of whatever the reader has open.
+--- target the chat's book instead of whatever the reader has open, and
+--- `_koassistant_lookup_window` (what window the word stands in, B857).
 --- Returns the captured boolean.
 function DictButtons.consumeNonReader(popup, dict)
     if popup._koassistant_non_reader == nil then
         popup._koassistant_non_reader = (dict and dict._koassistant_non_reader_lookup) or false
         popup._koassistant_lookup_book = dict and dict._koassistant_lookup_book or nil
+        -- what window the looked-up word stands in, where its window said
+        -- (B857: a button's run gets the word's sentence from that window)
+        popup._koassistant_lookup_window = dict and DictButtons.lookupWindowFor(
+            dict._koassistant_lookup_window, popup.word, os.time()) or nil
         if dict then
             dict._koassistant_non_reader_lookup = nil
             dict._koassistant_lookup_book = nil
+            dict._koassistant_lookup_window = nil
         end
     end
     return popup._koassistant_non_reader
+end
+
+-- The selection KOReader itself handed a window (a lookup made in the book)
+local function liveSelection(popup)
+    local hl = popup and popup.highlight
+    local live = hl and hl.selected_text
+    if type(live) == "table" and live.pos0 ~= nil and live.pos1 ~= nil then return live end
+    return nil
+end
+
+--- The passage a dictionary window's definition would be kept on: the
+--- selection KOReader handed the window (a lookup made in the book), else the
+--- one the window took over (takeKeepSelection): sent along by the plugin
+--- when it opened the window from one of its answers, or the passage of the
+--- dictionary window the lookup was made in. Pure.
+-- @return table|nil { pos0, pos1, text, ... }
+function DictButtons.selectionOf(popup)
+    if not popup then return nil end
+    local live = liveSelection(popup)
+    if live then return live end
+    local sent = popup._koassistant_keep_selection
+    if type(sent) == "table" and sent.pos0 ~= nil and sent.pos1 ~= nil then return sent end
+    return nil
+end
+
+--- The passage of the dictionary window a lookup was made in (B800): a window
+--- opened from inside another one (a word held in a definition, a link, a
+--- typed word) has no passage of its own, and what the reader keeps there
+--- belongs with the word they started from. Pure.
+-- @param windows KOReader's list of the open dictionary windows, oldest first
+-- @return table|nil the nearest other window's passage
+function DictButtons.passageUnder(popup, windows)
+    if type(windows) ~= "table" then return nil end
+    for i = #windows, 1, -1 do
+        local window = windows[i]
+        if type(window) == "table" and window ~= popup then
+            local passage = DictButtons.selectionOf(window)
+            if passage then return passage end
+        end
+    end
+    return nil
+end
+
+--- Settle, once, the passage a window that has none of its own keeps a
+--- definition on (as consumeNonReader does for its flags; a rebuild of the
+--- window's buttons keeps what was taken): the selection the plugin sent
+--- along with the lookup, moved from the dictionary module onto the window,
+--- else the passage of the dictionary window the lookup was made in, and the
+--- window then says so (`_koassistant_keep_onward`: its definition is of
+--- another word than the passage's own).
+-- @param dict the dictionary module (nil where the caller has none: nothing sent is taken)
+-- @param windows KOReader's list of the open dictionary windows (optional)
+function DictButtons.takeKeepSelection(popup, dict, windows)
+    if popup._koassistant_keep_selection == nil then
+        local sent = dict and dict._koassistant_keep_selection or nil
+        if dict then dict._koassistant_keep_selection = nil end
+        if not sent and not liveSelection(popup) then
+            sent = DictButtons.passageUnder(popup, windows)
+            if sent then popup._koassistant_keep_onward = true end
+        end
+        popup._koassistant_keep_selection = sent or false
+    end
+    return popup._koassistant_keep_selection or nil
+end
+
+--- Whether a definition on KOReader's dictionary window can be kept as the
+--- looked-up word's note (the "+Note" button, a selected part of a definition):
+--- there is a passage to keep it on (selectionOf); a real result is shown;
+--- never on a Wikipedia window. Pure.
+function DictButtons.canKeepDefinition(popup)
+    if not popup or popup.is_wiki then return false end
+    if not popup.word or popup.word == "" then return false end
+    local result = type(popup.results) == "table" and popup.results[popup.dict_index or 1]
+    if not result or result.no_result then return false end
+    return DictButtons.selectionOf(popup) ~= nil
+end
+
+--- Whether the "+Note" button shows: the reader's switch for the button
+--- (Menus & Buttons and Dictionary Settings, Show +Note; on unless turned off) and something to keep.
+--- The switch is the button's alone: a selected part of a definition is saved
+--- by its own switch or its own row, whatever this one says. Pure.
+function DictButtons.showNoteButton(popup, features)
+    if features and features.show_note_in_dictionary == false then return false end
+    return DictButtons.canKeepDefinition(popup)
+end
+
+--- The result a dictionary window shows, as a note's text, and where it came
+--- from. Pure: `to_plain` turns an HTML definition into text (KOReader's own
+--- helper). The window's own `definition` field is not read: KOReader adds a
+--- "(query : word)" line to it under a fuzzy match.
+-- @return string|nil the definition
+-- @return table|nil { dictionary = its name, headword }
+function DictButtons.shownDefinition(popup, to_plain)
+    local result = popup and type(popup.results) == "table" and popup.results[popup.dict_index or 1]
+    if not result or result.no_result or type(result.definition) ~= "string" then return nil end
+    local text = result.definition
+    if result.is_html and to_plain then text = to_plain(text) end
+    text = text:gsub("^%s+", ""):gsub("%s+$", "")
+    if text == "" then return nil end
+    return text, { dictionary = result.dict, headword = result.word }
+end
+
+--- What KOReader's lookup window shows, for a chat about it or about words
+--- selected in it (B824, B842): the entry on screen, of a lookup source
+--- (named: its name says what the entry is, a dictionary, a commentary, a
+--- plugin's own source) or of Wikipedia. `to_plain` turns an HTML entry into
+--- text; the text is read when it is asked for.
+function DictButtons.windowOf(popup, to_plain)
+    -- (the name alone: no conversion of the entry's text for it)
+    local _shown, from = DictButtons.shownDefinition(popup)
+    return {
+        kind = popup.is_wiki and "wikipedia" or "dictionary",
+        word = popup.displayword or popup.lookupword or popup.word,
+        title = (not popup.is_wiki and type(from) == "table"
+            and type(from.dictionary) == "string") and from.dictionary or nil,
+        text = function() return (DictButtons.shownDefinition(popup, to_plain)) end,
+    }
+end
+
+-- Marks that stand around a word in running text, beyond the ASCII ones
+local EDGE_MARKS = {
+    "\u{2018}", "\u{2019}", "\u{201C}", "\u{201D}", "\u{201E}", "\u{00AB}", "\u{00BB}", "\u{2039}", "\u{203A}",
+    "\u{2026}", "\u{2014}", "\u{2013}", "\u{00BF}", "\u{00A1}", "\u{00A0}",
+    "\u{3001}", "\u{3002}", "\u{300C}", "\u{300D}", "\u{300E}", "\u{300F}",
+    "\u{FF08}", "\u{FF09}", "\u{FF0C}", "\u{FF1A}", "\u{FF1B}", "\u{FF01}", "\u{FF1F}",
+    "\u{060C}", "\u{061B}", "\u{061F}",
+}
+
+-- A word without the space and the marks around it
+local function bare(text)
+    text = type(text) == "string" and text or ""
+    local changed = true
+    while changed do
+        changed = false
+        local stripped = text:gsub("^[%s%p]+", ""):gsub("[%s%p]+$", "")
+        if stripped ~= text then text, changed = stripped, true end
+        for _idx, mark in ipairs(EDGE_MARKS) do
+            if text:sub(1, #mark) == mark then text, changed = text:sub(#mark + 1), true end
+            if #text >= #mark and text:sub(-#mark) == mark then text, changed = text:sub(1, #text - #mark), true end
+        end
+    end
+    return text
+end
+
+--- Whether two words are the same word to a reader, pure: the marks around
+--- them and their capitals aside. Accents count ("él" is not "el"): to a
+--- learner that difference is the point of a headword.
+-- @param how { fold = function(text) a lowercase that knows more than ASCII (string.lower when nil),
+--               clean = function(text) the word as a lookup cleans it (KOReader's own; optional) }
+function DictButtons.sameWord(a, b, how)
+    how = how or {}
+    local fold = how.fold or string.lower
+    local function word(text)
+        text = type(text) == "string" and text or ""
+        if how.clean then text = how.clean(text) or text end
+        return fold(bare(text))
+    end
+    a, b = word(a), word(b)
+    return a ~= "" and a == b
+end
+
+--- A dictionary's headword as one line of text, or nil when there is none. Pure.
+function DictButtons.headword(text)
+    if type(text) ~= "string" then return nil end
+    text = text:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+    return text ~= "" and text or nil
+end
+
+-- Whether a text starts with a word as a word of its own (a homograph's
+-- number after it counts: "sow2")
+local function startsWith(text, word, fold)
+    local head, body = fold(word), fold(text:sub(1, #word * 2 + 8))
+    if body:sub(1, #head) ~= head then return false end
+    local rest = body:sub(#head + 1)
+    if rest == "" or rest:find("^[%s%p%d]") then return true end
+    for _idx, mark in ipairs(EDGE_MARKS) do
+        if rest:sub(1, #mark) == mark then return true end
+    end
+    return false
+end
+
+--- The modes of the reader's choice (Dictionary Settings, Headword of a Saved
+--- Definition): what is stored, and what an unknown value is read as
+DictButtons.HEADWORD_MODES = { differs = true, always = true, never = true }
+function DictButtons.headwordMode(value)
+    return DictButtons.HEADWORD_MODES[value] and value or "differs"
+end
+
+--- The line a kept definition's headword gets above it in the note, pure
+--- (B794): nil = none. A dictionary files "sowed" under "sow"; the highlight
+--- is the word as the book prints it, so the headword can only stand in the
+--- note. By the reader's choice: "differs" (the default) = where the headword
+--- is not the word the note is kept on, "always", "never". Never twice: not
+--- where the definition itself starts with its headword, and not where the
+--- saved answer the note ends with is of the same headword (a second part of
+--- one entry). A definition that follows another entry's answer gets its
+--- line whatever the word, so that each answer stands under its own.
+-- @param headword the dictionary's entry word
+-- @param word the passage the note is kept on
+-- @param definition the text about to be saved
+-- @param mode "differs" | "always" | "never" (headwordMode reads the setting)
+-- @param how { fold, clean = as sameWord's; after = the headword of the saved
+--   answer the note ends with now, nil = none (HighlightNote.endsWith) }
+function DictButtons.headwordLine(headword, word, definition, mode, how)
+    how = how or {}
+    mode = DictButtons.headwordMode(mode)
+    local line = DictButtons.headword(headword)
+    if not line or mode == "never" then return nil end
+    local after = DictButtons.headword(how.after)
+    if after and DictButtons.sameWord(after, line, how) then return nil end
+    if type(definition) == "string" and startsWith(definition, line, how.fold or string.lower) then return nil end
+    if mode == "always" or after then return line end
+    if DictButtons.sameWord(line, word, how) then return nil end
+    return line
+end
+
+--- The headword's line as the note holds it, pure: in bold, as a dictionary
+--- prints a headword (a kept definition is drawn as Markdown, in the plugin's
+--- popup and in KOReader's note window), so it reads as the head of what
+--- follows and not as one more line of a definition. Plain where the word
+--- holds a mark Markdown would read as its own.
+function DictButtons.headwordText(line)
+    if type(line) ~= "string" or line == "" then return nil end
+    if line:find("[%*_`\\%[%]<>#]") then return line end
+    return "**" .. line .. "**"
+end
+
+--- Run KOReader's build of a lookup window's button rows on a COPY of the
+--- dictionary module's stored default layout, and put the stored one back
+--- whatever happens (B856). KOReader builds a WIKIPEDIA window's rows on the
+--- stored layout itself (a dictionary window gets a copy) and appends every
+--- plugin's transient rows to it: each Wikipedia window built left one more
+--- row of whatever plugin button shows there in the layout every later lookup
+--- window starts from.
+-- @param dictionary KOReader's dictionary module (holds `default_layout`)
+-- @param copy function(table) -> table, a deep copy (KOReader's util.tableDeepCopy)
+-- @param build function() -> rows, KOReader's own build
+function DictButtons.withLayoutCopy(dictionary, copy, build)
+    local stored = type(dictionary) == "table" and dictionary.default_layout or nil
+    if type(stored) ~= "table" or type(copy) ~= "function" then return build() end
+    dictionary.default_layout = copy(stored)
+    local ok, rows = pcall(build)
+    dictionary.default_layout = stored
+    if not ok then error(rows, 0) end
+    return rows
+end
+
+--- A button put into a window's fixed row of buttons, before the row's last
+--- one (Close keeps its corner): the full-page Wikipedia article has two
+--- buttons and takes none a plugin registers (B856). Pure; nothing without a
+--- button.
+function DictButtons.intoFixedRow(rows, button)
+    if type(rows) ~= "table" or type(button) ~= "table" then return rows end
+    local row = rows[#rows]
+    if type(row) ~= "table" then return rows end
+    table.insert(row, math.max(#row, 1), button)
+    return rows
 end
 
 --- Split a flat list of buttons into rows of `per_row` (default PER_ROW),

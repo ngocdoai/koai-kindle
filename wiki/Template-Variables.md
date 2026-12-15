@@ -27,7 +27,7 @@ The placeholders an action's prompt can use. Each is replaced at run time with t
 | `{previous_results_section}` | General | The same in a labelled "Previous results from earlier runs of this action…" block with an avoid-repeating hint, or empty | none |
 | `{translation_language}` | Any | The translation target from the settings | |
 | `{dictionary_language}` | Any | The dictionary response language from the settings | |
-| `{response_language}` | Any | The primary response language in effect for this request, a per-book override included (with no languages set, KOReader's interface language, else English) | |
+| `{response_language}` | Any | The primary response language in effect for this request, a per-book override and [Answer in the Book's Language](Languages#the-ais-languages) included (with no languages set, KOReader's interface language, else English) | |
 | `{context}` | Highlight | The text around the selection, as much as Settings → Dictionary Settings → Context Mode sends (a sentence by default; a book's own setting first). With no context, every prompt line holding it or the words "In context" is dropped | |
 | `{context_section}` | Highlight | The context with the label "Word appears in this context:" | |
 | `{reading_progress}` | Book, Highlight | The current position, as "42%" | Reading position |
@@ -47,7 +47,7 @@ The placeholders an action's prompt can use. Each is replaced at run time with t
 | `{book_text_section}` | Book, Highlight (reading) | The same with "Book content so far:" | Book text |
 | `{full_document}` | Book, Highlight (reading) | The whole document, start to end, whatever the position (only the section when a run is limited to one) | Book text |
 | `{full_document_section}` | Book, Highlight (reading) | The same with "Full document:" | Book text |
-| `{surrounding_context}` | Highlight (reading) | The text around the highlighted passage, extracted whenever the prompt carries this placeholder: as much as Settings → Highlight Settings → Surrounding Context sends (a sentence while that is off), at most 2000 characters | |
+| `{surrounding_context}` | Highlight (reading) | The text around the highlighted passage, extracted whenever the prompt carries this placeholder: as much as Settings → Highlight Settings → Surrounding Context sends (a sentence while that is on None), at most 2000 characters | |
 | `{surrounding_context_section}` | Highlight (reading) | The same in a labelled block that marks the passage with >>> <<< and tells the AI to answer about the passage only | |
 | `{page_text}` | Book, Highlight (reading) | The text of the visible page | |
 | `{page_text_section}` | Book, Highlight (reading) | The same with "Current page text:" | |

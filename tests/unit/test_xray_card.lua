@@ -133,6 +133,28 @@ TestRunner:test("the sentence stage adds the role and the first sentence; the ne
     TestRunner:eq(c.next_stage, nil, "the next tap is the full entry")
     TestRunner:eq(c.hint, "Tap for the full entry", "the hint says so")
 end)
+-- A card that already shows the whole entry said "Tap for the full entry"
+-- under it (B868; the maintainer, 2026-12-08: "tap to reveal full shouldn't be
+-- there when it is literally the full one"). Its tap opens the entry's page.
+TestRunner:test("the hint under a card says where its tap leads: the full entry, or the entry's page when the card shows it all", function()
+    local hit = { source = "live", name = "Mira Fenn", category_key = "characters", category_label = "Cast",
+        item = { name = "Mira Fenn", role = "Supporting", description = "Rows the ferry. Knows the marsh.", } }
+    local short = XrayCard._cardContent(hit, {})
+    TestRunner:eq(short.body, "Rows the ferry.", "the first sentence")
+    TestRunner:eq(short.hint, "Tap for the full entry", "one sentence shown: the full entry is a tap away")
+    local full = XrayCard._cardContent(hit, { card_length = "full" })
+    assert(full.body:find("Knows the marsh.", 1, true), "the whole entry: " .. tostring(full.body))
+    TestRunner:eq(full.hint, "Tap for the entry's page", "the whole entry shown: the tap leads to its page")
+    -- a carried entry and an earlier book's follow the same rule
+    for _i, source in ipairs({ "carried", "predecessor" }) do
+        local other = { source = source, name = "Mira Fenn", category_key = "characters", source_title = "Vol 1", item = hit.item }
+        TestRunner:eq(XrayCard._cardContent(other, {}).hint, "Tap for the full entry", source)
+        TestRunner:eq(XrayCard._cardContent(other, { card_length = "full" }).hint, "Tap for the entry's page", source .. ", full")
+    end
+    -- an upcoming entry stays staged whatever the card's length: its full entry is behind a confirm
+    local ahead = XrayCard._cardContent(aheadHit("the Ferryman"), { stage = "sentence", card_length = "full" })
+    TestRunner:eq(ahead.hint, "Tap for the full entry", "an upcoming entry's sentence stage")
+end)
 TestRunner:test("Upcoming Entity Cards set to the first sentence start there, a nickname included", function()
     local c = XrayCard._cardContent(aheadHit("the Ferryman"), { ahead_card = "entry" })
     TestRunner:eq(c.body, "A ferryman of the marsh.", "starts at the sentence stage")
@@ -371,6 +393,159 @@ TestRunner:test("the folder reaches the page widget the panel builds, and the wi
     local ok3, r3 = XrayCard._withFontFolder(nil, function() return 7 end)
     assert(ok3 and r3 == 7 and not touched, "nothing is wrapped when there is no folder")
     package.loaded[MOD] = saved_mod
+end)
+
+-- The popup style's card (B905): the same lines twice, as text for the Plain
+-- Text view and as paragraphs for the Markdown view of the chat window that
+-- draws it. An entry's words are data: read as Markdown, an underscore inside
+-- a term set half a line in italics, a line that opens with a number became a
+-- list, and a "<" swallowed what came after it.
+TestRunner:suite("the popup style's card: an entry's words as written")
+TestRunner:test("the name in bold with its kind, the line above the text, each line of the text a paragraph", function()
+    local c = { name = "Mira Fenn", kind = "Cast (Ferrywoman)", line = "Carried from The Salt Road",
+        body = "Rows the ferry.\n\nSignificance: She knows.\nA second line.", hint = "Tap for the full entry" }
+    TestRunner:eq(XrayCard._popupPage(c),
+        "<p><strong>Mira Fenn</strong> · Cast (Ferrywoman)</p>"
+        .. '<p><span style="font-size:80%; color:#555555">Carried from The Salt Road</span></p>'
+        .. "<p>Rows the ferry.</p><p>Significance: She knows.</p><p>A second line.</p>", "the page")
+    TestRunner:eq(XrayCard._popupText(c),
+        "**Mira Fenn** · Cast (Ferrywoman)\n\nCarried from The Salt Road\n\nRows the ferry.\n\nSignificance: She knows.\nA second line.",
+        "the text")
+    -- no kind, no line, no text
+    TestRunner:eq(XrayCard._popupPage({ name = "Mira Fenn", kind = "", body = "", hint = "Tap" }), "<p><strong>Mira Fenn</strong></p>")
+    TestRunner:eq(XrayCard._popupText({ name = "Mira Fenn", kind = "", body = "", hint = "Tap" }), "**Mira Fenn**")
+end)
+TestRunner:test("only bare paragraphs: the chat window's direction pass reads no other", function()
+    local page = XrayCard._popupPage({ name = "N", kind = "K", line = "L", body = "One.\nTwo.", hint = "H", next_stage = "sentence" })
+    local _all, opened = page:gsub("<p[ >]", "")
+    local _bare, bare = page:gsub("<p>", "")
+    assert(opened == 5 and bare == 5, "five paragraphs, none with an attribute: " .. page)
+end)
+TestRunner:test("marks that Markdown or HTML would read are shown as the entry has them", function()
+    local c = { name = "max_tokens & <b>", kind = "Terms", body = "1. The max_tokens and min_tokens fields.\n# of *them*: a < b > c", hint = "Tap" }
+    local page = XrayCard._popupPage(c)
+    assert(has(page, "<strong>max_tokens &amp; &lt;b&gt;</strong>"), page)
+    assert(has(page, "<p>1. The max_tokens and min_tokens fields.</p>"), "no list, no italics: " .. page)
+    assert(has(page, "<p># of *them*: a &lt; b &gt; c</p>"), "no heading, no tag of the entry's making: " .. page)
+    assert(not has(page, "<em>") and not has(page, "<ol>") and not has(page, "<h1>"), page)
+end)
+TestRunner:test("an upcoming entry: the triangle on the name line, and the staged card says what a tap does", function()
+    local c = { name = "Hester", kind = "Cast", warn = true, line = "\u{26A0} From the next checkpoint (to 40%), may contain spoilers",
+        body = "", hint = "Tap to show a one-line description", next_stage = "sentence" }
+    local page = XrayCard._popupPage(c)
+    assert(has(page, "<p>\u{26A0} <strong>Hester</strong> · Cast</p>"), page)
+    assert(has(page, '#555555">Tap to show a one-line description</span></p>'), "the hint, small and grey: " .. page)
+    assert(has(XrayCard._popupText(c), "\n\nTap to show a one-line description"), "and in the text")
+    -- a card that is not staged carries no hint: the popup's own way to more is the tap itself
+    c.next_stage = nil
+    assert(not has(XrayCard._popupPage(c), "Tap to show"), "no hint")
+    assert(not has(XrayCard._popupText(c), "Tap to show"), "no hint in the text")
+end)
+
+-- The line under a name in the X-Ray browser's lists (B906): the entry's
+-- first sentence, and an own name at its start is not said twice.
+local ll = XrayCard.listLine
+TestRunner:suite("listLine - the line under a name in the browser's lists")
+TestRunner:test("the first sentence of whatever text the entry has", function()
+    TestRunner:eq(ll({ description = "A crossing on the old road. It floods." }, "The Ford"), "A crossing on the old road.")
+    TestRunner:eq(ll({ definition = "Reading knots as writing. Rare." }, "Runecraft"), "Reading knots as writing.")
+    TestRunner:eq(ll({ significance = "Nobody can cross. The town waits." }, "The ford floods"), "Nobody can cross.")
+    TestRunner:eq(ll({ summary = "It is spent slowly. And never won back." }, "Trust"), "It is spent slowly.")
+end)
+TestRunner:test("an entry with no text has no line", function()
+    TestRunner:eq(ll({ name = "Zora" }, "Zora"), "")
+    TestRunner:eq(ll({ description = "   " }, "Zora"), "")
+    TestRunner:eq(ll(nil, "Zora"), "")
+    TestRunner:eq(ll("not an entry", "Zora"), "")
+end)
+TestRunner:test("the entry's own name and a space at the start: the line starts after it, the cut marked", function()
+    TestRunner:eq(ll({ description = "Tamsin Vael has come inland to mind the orchard. She is new." }, "Tamsin Vael"),
+        "… has come inland to mind the orchard.")
+    TestRunner:eq(ll({ description = "Zora  leads the crossing." }, "Zora"), "… leads the crossing.",
+        "any run of spaces after the name goes with it")
+end)
+TestRunner:test("the capitals of A to Z aside", function()
+    TestRunner:eq(ll({ description = "The Warden inspects the manifests." }, "the Warden"), "… inspects the manifests.")
+    TestRunner:eq(ll({ description = "the warden inspects the manifests." }, "The Warden"), "… inspects the manifests.")
+end)
+TestRunner:test("only before a space: nothing is guessed about what follows a name", function()
+    TestRunner:eq(ll({ description = "Vex, the grey cat, boards the warmest boat." }, "Vex"),
+        "Vex, the grey cat, boards the warmest boat.", "a comma")
+    TestRunner:eq(ll({ description = "Zora's crossing is the last." }, "Zora"), "Zora's crossing is the last.", "a possessive")
+    TestRunner:eq(ll({ description = "Zora: the lead." }, "Zora"), "Zora: the lead.", "a colon")
+    TestRunner:eq(ll({ description = "Zoran keeps the ford." }, "Zora"), "Zoran keeps the ford.", "a longer name")
+    TestRunner:eq(ll({ description = "Runecraft (also knotwork) is reading knots." }, "Runecraft"),
+        "… (also knotwork) is reading knots.", "a bracket after the space still reads on from the name")
+end)
+TestRunner:test("only the name as the row shows it", function()
+    TestRunner:eq(ll({ description = "Jory drives the cart.", aliases = { "Jory" } }, "Jory Pell"),
+        "Jory drives the cart.", "a shorter form of the name is another word")
+    TestRunner:eq(ll({ description = "She leads. Zora is tired." }, "Zora"), "She leads.", "a name later in the text")
+    TestRunner:eq(ll({ description = "Zora leads." }, nil), "Zora leads.", "no name to compare")
+    TestRunner:eq(ll({ description = "Zora leads." }, ""), "Zora leads.")
+end)
+TestRunner:test("a text that is the name and nothing more stays whole", function()
+    TestRunner:eq(ll({ description = "Zora" }, "Zora"), "Zora")
+    TestRunner:eq(ll({ description = "Zora " }, "Zora"), "Zora")
+end)
+TestRunner:test("names in other scripts: compared byte for byte, cut on a whole letter", function()
+    -- an Arabic name, then a space
+    local name = "\217\133\216\173\217\133\216\175"
+    TestRunner:eq(ll({ description = name .. " \217\136\217\132\216\175." }, name),
+        "… \217\136\217\132\216\175.")
+    -- an accented capital is another letter to this rule: nothing is skipped
+    TestRunner:eq(ll({ description = "\195\137lise sings." }, "\195\169lise"), "\195\137lise sings.")
+    -- a name written without spaces after it (Japanese) is left alone
+    local jp = "\233\171\152\230\169\139"
+    TestRunner:eq(ll({ description = jp .. "\227\129\175\230\155\184\232\168\152\227\128\130" }, jp),
+        jp .. "\227\129\175\230\155\184\232\168\152\227\128\130")
+end)
+
+-- The line under a name in a list of search results (B906): the sentence
+-- that holds the match, found by the search's own rule.
+local ml = XrayCard.matchLine
+local function holds(query) return require("koassistant.xray.xray_parser").searchMatcher(query) end
+TestRunner:suite("matchLine - the line under a name in a list of search results")
+TestRunner:test("a match near the start of the first sentence: the line every list shows", function()
+    local item = { description = "Tamsin Vael has come inland to mind the orchard. She keeps bees." }
+    TestRunner:eq(ml(item, "Tamsin Vael", holds("inland")), "… has come inland to mind the orchard.")
+    TestRunner:eq(ml(item, "Tamsin Vael", holds("inland")), ll(item, "Tamsin Vael"))
+end)
+TestRunner:test("a match in a later sentence: that sentence, whole", function()
+    local item = { description = "Tamsin Vael has come inland to mind the orchard. She keeps bees. Nobody asks why." }
+    TestRunner:eq(ml(item, "Tamsin Vael", holds("bees")), "She keeps bees.")
+    TestRunner:eq(ml(item, "Tamsin Vael", holds("NOBODY")), "Nobody asks why.")
+    -- a later sentence that opens with the name keeps it: only the first one stands under the name
+    TestRunner:eq(ml({ description = "A warden. Tamsin Vael keeps bees." }, "Tamsin Vael", holds("bees")),
+        "Tamsin Vael keeps bees.")
+end)
+TestRunner:test("a match far into a long sentence: the line starts a few words before it, the cut marked", function()
+    local item = { description = "The warden of the northern orchard, who had kept its ledgers through three bad winters and one flood, sold the bees to a stranger from the coast. Nobody asked." }
+    TestRunner:eq(ml(item, "The Warden", holds("stranger")),
+        "… one flood, sold the bees to a stranger from the coast.")
+    -- a match of several words starts where its first word starts
+    TestRunner:eq(ml(item, "The Warden", holds("bad winters")),
+        "… its ledgers through three bad winters and one flood, sold the bees to a stranger from the coast.")
+    -- a match that ends within what a row shows starts at the sentence's start
+    TestRunner:eq(ml(item, "The Warden", holds("northern")), ll(item, "The Warden"))
+end)
+TestRunner:test("the search's own folds find the sentence", function()
+    local item = { description = "A ferryman. He was called O\226\128\153Brien by the crew." }
+    TestRunner:eq(ml(item, "Fen", holds("o'brien")), "He was called O\226\128\153Brien by the crew.")
+end)
+TestRunner:test("no single sentence holds the match: the first sentence", function()
+    local item = { description = "She keeps bees. Nobody asks why." }
+    TestRunner:eq(ml(item, "Tamsin", holds("bees. nobody")), "She keeps bees.")
+end)
+TestRunner:test("a sentence written without spaces is cut between letters, never inside one", function()
+    local letter, name = "\230\151\165", "\233\171\152\230\169\139"
+    local item = { description = string.rep(letter, 40) .. name .. "\227\128\130" }
+    TestRunner:eq(ml(item, "X", holds(name)), "… " .. string.rep(letter, 10) .. name .. "\227\128\130")
+end)
+TestRunner:test("no text, or no rule to ask: as listLine", function()
+    TestRunner:eq(ml({ name = "Zora" }, "Zora", holds("z")), "")
+    TestRunner:eq(ml({ description = "A crossing. It floods." }, "The Ford", nil), "A crossing.")
+    TestRunner:eq(ml({ description = "The Ford is a crossing. It floods." }, "The Ford"), "… is a crossing.")
 end)
 os.execute(string.format("rm -rf %q", TMP_ROOT))
 

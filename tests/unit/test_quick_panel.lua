@@ -1,0 +1,399 @@
+-- A feature's settings as a quick panel (koassistant/ui/quick_panel.lua, B807;
+-- the maintainer, 2026-12-01: "long press more qs tiles for more settings,
+-- incl translate and dict ... quick access in a nice and organized unified ux
+-- way to these settings"; and of the first panels, which showed every row of
+-- their screen: "too many options and they are a bit mixed"), and the panels'
+-- own help (B808: "add help/info button to gear in QS/QA panel").
+--
+-- The panel's rows ARE the Settings rows, the ones the schema marks. Here:
+-- which rows each of the three panels holds and in which groups (run on the
+-- real schema), how a row looks (choices side by side, a switch, a list), what
+-- a tap on each does (a stand-in for the dialog and the list popup), the
+-- caller's rows, the foot, the help texts and their length, and the wiring in
+-- main.lua.
+--
+-- Run: lua tests/unit/test_quick_panel.lua  (or lua tests/run_tests.lua --unit)
+
+local function setupPaths()
+    local info = debug.getinfo(1, "S")
+    local script_path = info.source:match("@?(.*)")
+    local unit_dir = script_path:match("(.+)/[^/]+$") or "."
+    local tests_dir = unit_dir:match("(.+)/[^/]+$") or "."
+    local plugin_dir = tests_dir:match("(.+)/[^/]+$") or "."
+    package.path = table.concat({
+        plugin_dir .. "/?.lua", tests_dir .. "/?.lua", tests_dir .. "/lib/?.lua", package.path,
+    }, ";")
+    return plugin_dir
+end
+local PLUGIN_DIR = setupPaths()
+require("mock_koreader")
+local TestRunner = require("test_runner"):new()
+
+local UIManager = require("ui/uimanager")
+local Schema = require("koassistant.ui.settings_schema")
+local QuickPanel = require("koassistant.ui.quick_panel")
+
+local function read(rel)
+    local h = assert(io.open(PLUGIN_DIR .. "/" .. rel, "r"))
+    local s = h:read("*a")
+    h:close()
+    return s
+end
+
+-- a plugin as the Settings rows see it; the lists a row builds when asked are
+-- stood in (they are main.lua's)
+local function plugin(features)
+    local store = { features = features or {} }
+    local p = {
+        opened = {},
+        lists = {},
+        settings = {
+            data = store,  -- the Settings rows read and write the file's own table
+            readSetting = function(_self, key) return store[key] end,
+            saveSetting = function(_self, key, value) store[key] = value end,
+            flush = function() end,
+        },
+        updateConfigFromSettings = function() end,
+        getEffectivePrimaryLanguage = function() return "English" end,
+        getCombinedLanguages = function() return { "English", "French" } end,
+        getLanguageDisplay = function(_self, lang) return lang end,
+        syncDictionaryBypass = function() end,
+        syncHighlightBypass = function() end,
+        warnIfLongPressBlocks = function() end,
+        _longPressBlocks = function() return false end,
+        patchDictionarySelectionSave = function() end,
+    }
+    function p:showQuickSettingsPopup(title, items, close_on_select, on_close)
+        self.lists[#self.lists + 1] = { title = title, items = items, close_on_select = close_on_select, on_close = on_close }
+    end
+    function p:onKOAssistantSettings(open_id) self.opened[#self.opened + 1] = open_id or "top" end
+    -- any list a row asks the plugin for by name: one ticked choice
+    return setmetatable(p, { __index = function(_t, name)
+        if type(name) == "string" and name:find("^build") then
+            return function()
+                return { { text = "A choice", checked_func = function() return true end, callback = function() end, radio = true } }
+            end
+        end
+        if type(name) == "string" and name:find("^toggle") then
+            return function() store.features._toggled = (store.features._toggled or 0) + 1 end
+        end
+    end }), store
+end
+
+-- the dialog and the notices, stood in
+local shown, closed = {}, {}
+local real_show, real_close = UIManager.show, UIManager.close
+UIManager.show = function(_self, w) shown[#shown + 1] = w end
+UIManager.close = function(_self, w) closed[#closed + 1] = w end
+local function reset() shown, closed = {}, {} end
+
+local function buttonsOf(dialog)
+    local out = {}
+    for _i, row in ipairs(dialog.buttons) do
+        for _j, b in ipairs(row) do out[#out + 1] = b end
+    end
+    return out
+end
+local function find(dialog, pattern)
+    for _i, b in ipairs(buttonsOf(dialog)) do
+        if b.text and b.text:find(pattern) then return b end
+    end
+end
+
+local function idsOf(groups)
+    local out = {}
+    for _i, group in ipairs(groups) do
+        local ids = {}
+        for _j, entry in ipairs(group) do ids[#ids + 1] = entry.item.id end
+        out[#out + 1] = table.concat(ids, " ")
+    end
+    return table.concat(out, " | ")
+end
+local function rowTexts(dialog)
+    local out = {}
+    for _i, row in ipairs(dialog.buttons) do
+        local cells = {}
+        for _j, b in ipairs(row) do cells[#cells + 1] = b.text end
+        out[#out + 1] = #row == 0 and "==" or table.concat(cells, " + ")
+    end
+    return out
+end
+
+TestRunner:test("each panel holds the rows the schema marks, in their groups, and stays short", function()
+    local want = {
+        translate_settings = "translate_engine translation_language"
+            .. " | translate_takeover_koreader translate_use_context translate_auto_note",
+        dictionary_settings = "dictionary_language | dictionary_bypass_enabled dictionary_bypass_action dictionary_short_selection_words"
+            .. " | dictionary_context_mode dictionary_auto_note",
+        -- (the saved answers' switch is on the Settings screen alone: set once, and
+        -- the popup's long-press screen is nearly a screen tall with its actions)
+        minimal_popup_settings = "minimal_popup_mode minimal_popup_style minimal_popup_font_size",
+    }
+    for screen_id, ids in pairs(want) do
+        local p = plugin()
+        local groups, screen = QuickPanel.groups(p, screen_id)
+        TestRunner:assertTrue(groups ~= nil, screen_id .. " has a panel")
+        TestRunner:assertEqual(idsOf(groups), ids, screen_id .. ": its rows and groups")
+        local rows, on_screen = 0, 0
+        for _j, item in ipairs(screen.items) do
+            if item.type ~= "header" then on_screen = on_screen + 1 end
+        end
+        for _j, group in ipairs(groups) do
+            for _k, entry in ipairs(group) do
+                rows = rows + 1
+                if QuickPanel.choices(entry.item, entry.menu_item) then
+                    TestRunner:assertTrue(entry.item.quick_choices == true, entry.item.id .. " shows its choices because the schema says so")
+                else
+                    local text = QuickPanel.dialText(entry.item, entry.menu_item)
+                    TestRunner:assertTrue(type(text) == "string" and #text > 3, entry.item.id .. " has words")
+                    if entry.item.type == "toggle" then
+                        TestRunner:assertTrue(text:find(": Off$") ~= nil or text:find(": On$") ~= nil,
+                            entry.item.id .. " says whether it is on (" .. text .. ")")
+                    elseif entry.item.type ~= "action" then
+                        TestRunner:assertTrue(text:find(" ▾$") ~= nil, entry.item.id .. " opens a list or a number (" .. text .. ")")
+                    end
+                end
+            end
+        end
+        -- what is changed often, never the whole screen (the first panels showed all of it)
+        TestRunner:assertTrue(rows <= 7, screen_id .. ": at most seven rows (" .. rows .. ")")
+        if screen_id ~= "minimal_popup_settings" then
+            TestRunner:assertTrue(rows * 2 <= on_screen, screen_id .. ": under half of its screen (" .. rows .. " of " .. on_screen .. ")")
+        end
+    end
+    TestRunner:assertEqual(QuickPanel.groups(plugin(), "no_such_screen"), nil)
+    -- a screen with no marked row has an empty panel, never every row
+    local groups = QuickPanel.groups(plugin(), "saved_answers_settings")
+    TestRunner:assertEqual(#groups, 0, "nothing marked, nothing shown")
+end)
+
+TestRunner:test("a dial's words: a switch, a list by its value, a long value cut", function()
+    local toggle = { type = "toggle" }
+    TestRunner:assertEqual(QuickPanel.dialText(toggle, { text = "Enable Streaming", checked_func = function() return true end }),
+        "Enable Streaming: On")
+    TestRunner:assertEqual(QuickPanel.dialText(toggle, { text = "Enable Streaming", checked_func = function() return false end }),
+        "Enable Streaming: Off")
+    local dropdown = { type = "dropdown" }
+    TestRunner:assertEqual(QuickPanel.dialText(dropdown, { text_func = function() return "Translate With: AI model" end }),
+        "Translate With: AI model ▾")
+    local long = QuickPanel.dialText(dropdown, { text_func = function()
+        return "Note Content: " .. string.rep("a very long value ", 4)
+    end })
+    TestRunner:assertTrue(long:find("…", 1, true) ~= nil and long:find(" ▾$") ~= nil and #long < 60, "cut: " .. long)
+    -- a radio row names itself alone: its value is the ticked choice
+    TestRunner:assertEqual(QuickPanel.dialText({ type = "radio" }, { text = "Hide Original",
+        sub_item_table = { { text = "Never" }, { text = "Always", checked_func = function() return true end } } }),
+        "Hide Original: Always ▾")
+    TestRunner:assertEqual(QuickPanel.dialText({ type = "action" }, { text_func = function() return "Auto-save: On" end }),
+        "Auto-save: On", "a row that runs something keeps its own words")
+end)
+
+TestRunner:test("choices side by side: the schema's options, their short names, the one in use marked", function()
+    local function texts(p, screen_id, row_id)
+        for _i, group in ipairs(QuickPanel.groups(p, screen_id)) do
+            for _j, entry in ipairs(group) do
+                if entry.item.id == row_id then
+                    local out = {}
+                    for _k, c in ipairs(QuickPanel.choices(entry.item, entry.menu_item) or {}) do
+                        out[#out + 1] = (c.checked and "[x] " or "[ ] ") .. c.text
+                    end
+                    return table.concat(out, " | ")
+                end
+            end
+        end
+    end
+    TestRunner:assertEqual(texts(plugin(), "translate_settings", "translate_engine"), "[x] AI model | [ ] Google Translate",
+        "who translates, the short name of Google's")
+    TestRunner:assertEqual(texts(plugin({ translate_engine = "machine" }), "translate_settings", "translate_engine"),
+        "[ ] AI model | [x] Google Translate")
+    TestRunner:assertEqual(texts(plugin(), "minimal_popup_settings", "minimal_popup_mode"), "[ ] Off | [ ] When it fits | [x] Always",
+        "the popup's view: Always for a reader who never picked one")
+    TestRunner:assertEqual(texts(plugin({ minimal_popup_mode = "short" }), "minimal_popup_settings", "minimal_popup_mode"),
+        "[ ] Off | [x] When it fits | [ ] Always")
+    TestRunner:assertEqual(texts(plugin(), "minimal_popup_settings", "minimal_popup_style"), "[x] Floating box | [ ] Footnote panel")
+    -- only where the schema says so, and never more than fit side by side
+    TestRunner:assertEqual(QuickPanel.choices({ options = { {}, {} } }, { sub_item_table = { {}, {} } }), nil, "not marked: a dial")
+    local four = { quick_choices = true, options = { {}, {}, {}, {} } }
+    TestRunner:assertEqual(QuickPanel.choices(four, { sub_item_table = { {}, {}, {}, {} } }), nil, "four choices: a dial")
+end)
+
+TestRunner:test("the panel: one setting to a row, the groups apart, the screen's name, the way to the whole screen, Close", function()
+    reset()
+    local p = plugin()
+    local closed_cb = 0
+    local dialog = QuickPanel.show(p, "translate_settings", { on_close = function() closed_cb = closed_cb + 1 end })
+    TestRunner:assertTrue(dialog ~= nil and shown[1] == dialog, "shown")
+    TestRunner:assertEqual(dialog.title, "Translate Settings", "titled as its screen")
+    TestRunner:assertEqual(dialog.title_align, nil, "the title where the Minimal Popup's screen has it")
+    local texts = rowTexts(dialog)
+    TestRunner:assertEqual(texts[1], "● AI model + ○ Google Translate", "who translates first, its choices side by side")
+    TestRunner:assertTrue(texts[2]:find("^Translation Language: ") ~= nil and texts[2]:find(" ▾$") ~= nil, "then the language (" .. texts[2] .. ")")
+    TestRunner:assertEqual(texts[3], "==", "a double line between the groups")
+    TestRunner:assertEqual(texts[4], "Take Over KOReader's Translate: Off", "the switches: KOReader's own Translate first")
+    TestRunner:assertEqual(texts[5], "Include Surrounding Context: Off")
+    TestRunner:assertTrue(texts[6]:find("^Auto%-save Translations as Notes") ~= nil, texts[6])
+    TestRunner:assertEqual(texts[7], "==", "and one above the foot")
+    TestRunner:assertEqual(texts[8], "All Settings… + Close")
+    TestRunner:assertEqual(#texts, 8, "nothing else: " .. table.concat(texts, " / "))
+    local foot = dialog.buttons[#dialog.buttons]
+    foot[1].callback()
+    TestRunner:assertEqual(p.opened[1], "translate_settings", "All Settings… opens the Settings window on this screen")
+    foot[2].callback()
+    TestRunner:assertEqual(closed_cb, 1, "Close tells the caller")
+    TestRunner:assertTrue(dialog.tap_close_callback ~= nil, "and so does a tap outside")
+    -- the Dictionary panel: three groups, a row each
+    reset()
+    texts = rowTexts(QuickPanel.show(plugin(), "dictionary_settings"))
+    local lines = 0
+    for _i, t in ipairs(texts) do
+        if t == "==" then lines = lines + 1 else TestRunner:assertTrue(t:find(" + ", 1, true) == nil or t == "All Settings… + Close", "one setting to a row: " .. t) end
+    end
+    TestRunner:assertEqual(lines, 3, "two double lines between its three groups and one above the foot")
+    TestRunner:assertEqual(#texts, 10, "six rows, three lines, the foot: " .. table.concat(texts, " / "))
+end)
+
+TestRunner:test("a tap on a choice picks it, a tap on a switch flips it, and the panel is drawn again; a list opens in the list popup", function()
+    reset()
+    local p, store = plugin({ translate_use_context = false })
+    local dialog = QuickPanel.show(p, "translate_settings")
+    local google = find(dialog, "Google Translate$")
+    TestRunner:assertTrue(google ~= nil and google.text:find("^○ ") ~= nil, "Google's choice is there, not in use")
+    google.callback()
+    TestRunner:assertEqual(store.features.translate_engine, "machine", "the pick is the Settings row's own")
+    TestRunner:assertTrue(closed[1] == dialog and #shown == 2, "the panel is drawn again")
+    TestRunner:assertTrue(find(shown[2], "^● Google Translate$") ~= nil, "with the pick marked")
+    -- the choice in use, tapped: nothing written, drawn again all the same
+    store.features.translate_engine = "machine"
+    find(shown[2], "^● Google Translate$").callback()
+    TestRunner:assertEqual(store.features.translate_engine, "machine")
+    local context = find(shown[3], "^Include Surrounding Context: Off")
+    TestRunner:assertTrue(context ~= nil, "the switch reads Off")
+    context.callback()
+    TestRunner:assertEqual(store.features.translate_use_context, true, "the setting is written, as the Settings row writes it")
+    TestRunner:assertTrue(find(shown[4], "^Include Surrounding Context: On") ~= nil, "drawn again with the new value")
+    -- a list: the quick list popup, the Settings row's own choices; a pick draws the panel again
+    reset()
+    p, store = plugin()
+    dialog = QuickPanel.show(p, "dictionary_settings")
+    local short = find(dialog, "^Short Selections as a Word: ")
+    TestRunner:assertTrue(short ~= nil and short.text:find(" ▾$") ~= nil, "a list reads its value")
+    short.callback()
+    local list = p.lists[1]
+    TestRunner:assertEqual(list.title, "Short Selections as a Word")
+    -- a row that words its own label is listed under its name, without the value
+    find(dialog, "^Dictionary Language: ").callback()
+    TestRunner:assertEqual(p.lists[2].title, "Dictionary Language", "the list's title is the row's name")
+    TestRunner:assertTrue(#list.items >= 3, "the row's own choices")
+    TestRunner:assertEqual(list.close_on_select, true, "one pick closes it")
+    list.items[2].callback()
+    TestRunner:assertTrue(store.features.short_selection_words ~= nil, "the pick is the Settings row's")
+    list.on_close()
+    TestRunner:assertEqual(#shown, 2, "and the panel is drawn again")
+    -- once per panel: a row's own code and the tap may both ask
+    list.on_close()
+    TestRunner:assertEqual(#shown, 2, "a panel is drawn again once")
+end)
+
+TestRunner:test("a held row shows its Settings row's help; a row that runs something runs the row's own code", function()
+    reset()
+    local p, store = plugin()
+    local dialog = QuickPanel.show(p, "translate_settings")
+    local engine = find(dialog, "AI model$")
+    TestRunner:assertTrue(engine.hold_callback ~= nil, "a choice has the row's hold")
+    engine.hold_callback()
+    TestRunner:assertTrue(type(shown[2].text) == "string" and shown[2].text:find("Google", 1, true) ~= nil, "the help is the row's own")
+    local context = find(dialog, "^Include Surrounding Context")
+    TestRunner:assertTrue(context.hold_callback ~= nil, "and so has a dial")
+    local auto = find(dialog, "^Auto%-save Translations as Notes")
+    TestRunner:assertTrue(auto ~= nil, "the auto-save row is there")
+    auto.callback()
+    TestRunner:assertEqual(store.features._toggled, 1, "its own function ran")
+    TestRunner:assertEqual(#shown, 3, "and the panel is drawn again")
+end)
+
+TestRunner:test("the caller's rows: one for a group ends that group, the others stand together above the foot", function()
+    reset()
+    local ran = 0
+    local dialog = QuickPanel.show(plugin(), "dictionary_settings", {
+        rows = function()
+            return {
+                { group = 1, { text = "This Book's Languages…", callback = function() ran = ran + 1 end } },
+                { { text = "○ One" }, { text = "● Two" } },
+                { { text = "○ Three" } },
+            }
+        end,
+    })
+    local texts = rowTexts(dialog)
+    TestRunner:assertTrue(texts[1]:find("^Dictionary Language: ") ~= nil, texts[1])
+    TestRunner:assertEqual(texts[2], "This Book's Languages…", "the book's row ends the language group")
+    TestRunner:assertEqual(texts[3], "==")
+    local n = #texts
+    TestRunner:assertEqual(texts[n], "All Settings… + Close")
+    TestRunner:assertEqual(texts[n - 1], "==")
+    TestRunner:assertEqual(texts[n - 2], "○ Three")
+    TestRunner:assertEqual(texts[n - 3], "○ One + ● Two", "a row of two stays a row of two")
+    TestRunner:assertEqual(texts[n - 4], "==", "under a double line of their own")
+    dialog.buttons[2][1].callback()
+    TestRunner:assertEqual(ran, 1)
+end)
+
+TestRunner:test("how a panel is used: a few sentences each, and a row of the gear that shows them", function()
+    for _i, which in ipairs({ "settings", "actions" }) do
+        local text = QuickPanel.helpText(which)
+        TestRunner:assertTrue(#text > 80 and #text < 420, which .. ": short (" .. #text .. " bytes)")
+        TestRunner:assertTrue(text:find("Tap", 1, true) ~= nil and text:find("Hold", 1, true) ~= nil and text:find("gear", 1, true) ~= nil,
+            which .. ": a tap, a hold and the gear")
+        TestRunner:assertTrue(text:find("\226\128\148", 1, true) == nil, which .. ": no em dash")
+    end
+    TestRunner:assertTrue(QuickPanel.helpText("settings") ~= QuickPanel.helpText("actions"))
+    reset()
+    local closed_menu = 0
+    local row = QuickPanel.helpRow("settings", function() closed_menu = closed_menu + 1 end)
+    TestRunner:assertEqual(row[1].text, "How to Use This Panel")
+    row[1].callback()
+    TestRunner:assertEqual(closed_menu, 1, "the gear menu closes first")
+    TestRunner:assertEqual(shown[1].text, QuickPanel.helpText("settings"))
+end)
+
+TestRunner:test("the wiring: the three tiles' hold, the gears' help rows, the Settings window on a screen", function()
+    local main = read("main.lua")
+    TestRunner:assertTrue(main:find('hold_callback = holdPanel("translate_settings")', 1, true) ~= nil,
+        "a hold on the Translate tile opens Translate Settings' panel")
+    TestRunner:assertTrue(main:find('hold_callback = holdPanel("dictionary_settings")', 1, true) ~= nil,
+        "a hold on the Dictionary tile opens Dictionary Settings' panel")
+    -- the Minimal Popup's long-press screen is the same engine, its actions the caller's rows
+    local popup = main:match("function AskGPT:showMinimalPopupQuickSettings%(on_close%)(.-)\nend\n")
+    TestRunner:assertTrue(popup ~= nil, "the Minimal Popup's screen is there")
+    TestRunner:assertTrue(popup:find('require("koassistant.ui.quick_panel").show(self, "minimal_popup_settings", {', 1, true) ~= nil,
+        "it is that screen's panel")
+    TestRunner:assertTrue(popup:find("ButtonDialog", 1, true) == nil, "and builds no dialog of its own")
+    TestRunner:assertTrue(popup:find("_toggleMinimalPopupAction", 1, true) ~= nil, "its actions are the caller's rows")
+    local _s, help_rows = main:gsub('require%("koassistant%.ui%.quick_panel"%)%.helpRow%(', "")
+    TestRunner:assertEqual(help_rows, 2, "the Quick Settings gear and the Quick Actions gear")
+    TestRunner:assertTrue(main:find("function AskGPT:onKOAssistantSettings(open_id)", 1, true) ~= nil
+        and main:find("main_menu:onMenuSelect(open_item)", 1, true) ~= nil, "the Settings window opens on a named screen")
+    -- the three screens are top-level rows of the schema, which is what that opening needs
+    for _i, screen_id in ipairs({ "translate_settings", "dictionary_settings", "minimal_popup_settings" }) do
+        local top = false
+        for _j, item in ipairs(Schema.items) do
+            if item.id == screen_id then top = true end
+        end
+        TestRunner:assertTrue(top, screen_id .. " is a top-level screen")
+    end
+    -- the saved answers' switch on the popup's screen is a second door to the one key
+    local first, second = Schema:getItemById("kept_answer_popup"), Schema:getItemById("minimal_popup_kept_answers")
+    TestRunner:assertTrue(first ~= nil and second ~= nil, "both rows are there")
+    TestRunner:assertEqual(second.path, first.path, "one key")
+    TestRunner:assertEqual(second.default, first.default, "one default")
+    TestRunner:assertEqual(second.text, first.text, "one name")
+    TestRunner:assertTrue(second.help_text:find("Saved Answers & Anki", 1, true) ~= nil, "its help names the other place")
+    TestRunner:assertEqual(second.quick, nil, "on the Settings screen alone, not on the long-press screen")
+    -- one copy of the list-popup shaping
+    local image = read("koassistant/images/image_options.lua")
+    TestRunner:assertTrue(image:find('require("koassistant.ui.quick_panel").popupItems(items)', 1, true) ~= nil,
+        "the picture popup shapes its lists through the same function")
+end)
+
+UIManager.show, UIManager.close = real_show, real_close
+
+return TestRunner:summary()

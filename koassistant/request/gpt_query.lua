@@ -172,6 +172,13 @@ local function handleNonStreamingBackground(background_fn, provider, on_complete
     local UIManager = require("ui/uimanager")
     local BaseHandler = require("koassistant.api.base")
     local T = require("ffi/util").template
+    -- A refused request's sentence with what the reader can do about it: a
+    -- provider's gets its model, key and plan hints; a request that goes to no
+    -- provider (a machine translation, B785) is worded by its own module
+    local function requestError(err, of_provider, of_model, of_config)
+        if of_config and of_config._plain_request_errors then return err end
+        return ModelConstraints.decorateRequestError(err, of_provider, of_model, of_config)
+    end
 
     local chunksize = 1024 * 64  -- Larger buffer for non-streaming (complete response)
     local buffer = ffi.new('char[?]', chunksize, {0})
@@ -274,8 +281,12 @@ local function handleNonStreamingBackground(background_fn, provider, on_complete
         -- close in finish()). Gated on loading_message: the corner text is a
         -- single-line TextWidget, and the popup dispatch provides a one-line
         -- notice; an eligible request without one keeps the info-rich modal.
+        -- A Google translation asks for the corner whatever window its
+        -- answer opens in (`_corner_notice`, set by the dispatch with its
+        -- one line: a page's translation too).
         local minimal_trap = config and config.features
-            and config.features._minimal_popup_eligible == true
+            and (config.features._minimal_popup_eligible == true
+                or config.features._corner_notice == true)
             and config.features.loading_message ~= nil
         -- Either one keeps moving while it waits (B709, #126): some Android
         -- e-readers sleep about 5 s after the last screen update and the
@@ -383,14 +394,14 @@ local function handleNonStreamingBackground(background_fn, provider, on_complete
                         if status_code and not err:match("^HTTP%s+%d+") then
                             err = "HTTP " .. status_code .. ": " .. err
                         end
-                        finish(false, nil, ModelConstraints.decorateRequestError(
+                        finish(false, nil, requestError(
                             err, provider, dispatch_model, config))
                         return
                     end
                 end
             end
             -- Fallback to the status line from the marker
-            finish(false, nil, ModelConstraints.decorateRequestError(
+            finish(false, nil, requestError(
                 err_msg ~= "" and err_msg or "Request failed",
                 provider, dispatch_model, config))
             return
@@ -536,6 +547,20 @@ end
 --- When streaming is enabled and on_complete is provided, returns STREAMING_IN_PROGRESS marker
 --- and calls on_complete(success, content, error) when stream finishes
 local function queryChatGPT(message_history, temp_config, on_complete, settings)
+    -- A translation by KOReader's translator, no model (B785): no provider, no
+    -- key, no prompt. The job is taken off the config here, so it is one send:
+    -- whatever this config sends later goes to its provider as ever.
+    local machine_job = temp_config and temp_config.features and temp_config.features._machine_translate
+    if machine_job then
+        temp_config.features._machine_translate = nil
+        if type(machine_job) == "table" and on_complete then
+            -- through the whole-answer path: the same waiting message that
+            -- moves, the same tap that stops it
+            return require("koassistant.request.machine_translate").send(
+                machine_job, temp_config, on_complete, handleNonStreamingBackground, STREAMING_IN_PROGRESS)
+        end
+    end
+
     -- Merge config with defaults
     local config = ConfigHelper:mergeWithDefaults(temp_config or CONFIGURATION)
 

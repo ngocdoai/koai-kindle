@@ -14,13 +14,17 @@ The wizard has two faces, chosen the first time you open KOAssistant (its menu, 
 4. **Privacy**: the three presets of [Privacy and Data](Privacy-and-Data): **Default (Ask)**, **Allow everything**, **Block everything**, or **Decide later**.
 5. **Language**: detects your KOReader UI language and asks whether to use it as your AI language; for English it offers to keep English or choose another ([Languages](Languages)).
 6. **Icons**: installs the bundled emoji font when KOReader has none (a restart follows), then a display test that turns the emoji icons on if they render. **Settings → Display Settings → Emoji → Emoji Font** does the same at any time: it installs the font, and after the restart a tap on it runs the display test.
-7. **Button marks**: KOAssistant's buttons sit beside KOReader's own in the highlight menu, the dictionary popup and the file browser's long-press menu, and a (KOA) mark at the end of their names tells them apart, which helps when several plugins add buttons there. **Show the mark** or **Hide the mark** sets all three places at once (**Settings → Menus & Buttons** has one box per menu for later).
-8. **Open it fast**: one row per panel, **Quick Actions** (reader) and **Quick Settings** (file browser), each reading its gestures in the picker's order (tap corners first) or "not set"; tap a row to pick any KOReader gesture ([The wizard's gesture step](#the-wizards-gesture-step)). When the bottom-right corner is free in both modes, **Assign both to tap bottom-right corner** does it in one tap.
-9. **Finish**: what was set, a restart note when the font or a gesture needs one, and **Open a chat**.
+7. **Button marks**: KOAssistant's buttons sit beside KOReader's own in the highlight menu, the dictionary popup and the file browser's long-press menu. A (KOA) mark at the end of a name tells them apart; as shipped it is only on the buttons whose name one of KOReader's own buttons has as well, such as Translate and Dictionary. **Mark only names KOReader has too**, **Mark every button** (which helps when several plugins add buttons there) or **Hide the mark** sets all three places at once (**Settings → Menus & Buttons** has one row per menu for later).
+8. **Text selection**: text you select inside a KOAssistant window opens a small menu (Copy, Dictionary, Wikipedia, Translate and your quick actions). **Turn it on (recommended)** gives the same menu to KOReader's own dictionary popup, text viewers and footnote popups, so you can translate or explain a few words of a definition or a footnote right there; KOReader otherwise looks a selection up or copies it at once. **Leave it off** keeps KOReader's own, and it is off until you say otherwise (**Settings → Menus & Buttons → Enhance text selection** for later).
+9. **Open it fast**: one row per panel, **Quick Actions** (reader) and **Quick Settings** (file browser), each reading its gestures in the picker's order (tap corners first) or "not set"; tap a row to pick any KOReader gesture ([The wizard's gesture step](#the-wizards-gesture-step)). When the bottom-right corner is free in both modes, **Assign both to tap bottom-right corner** does it in one tap.
+10. **Finish**: what was set, a restart note when the font or a gesture needs one, and **Open Quick Settings**: the panel where the provider, the model and the switches are changed later.
 
-**After an update**, an update check: a note names what this version changed or added, with **Check now** and **Later**. Check now walks only those steps, each showing the current state with a choice to keep or change it, plus anything not set up yet (a provider, say, or the Button marks question when none of its boxes was ever touched). In this version: **Privacy** (redone: every sharing switch is Ask now, your books' own values and trusted providers kept; **Keep Default (Ask)** or pick a preset), **Icons** (with icons on and the font installed, nothing to check; with icons on and no font, the install offer; with icons off, an offer to turn them on, the font installing with them) and **Open it fast** (your two panels' gestures, **Keep as they are** or tap one to change it). The check runs once per version; Later never asks again, and **Settings → Setup Wizard** runs any of its steps any time.
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/setup-wizard-emoji.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/setup-wizard-emoji.png" width="360" alt="The Setup Wizard's emoji display test"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
-**Settings → Setup Wizard** lists the topics (Connection, Privacy, Language, Icons, Button marks, Gestures) with whether each is set up; a tap re-runs that step, **Run everything** the whole chain. A **Quick: Fresh start** reset (**Settings → Backup & Reset → Reset Settings...**) keeps your API keys and your subscription sign-in and offers the welcome chain when it is done (**Later** leaves it to **Run everything**). Everything the wizard sets can be changed later in Settings.
+**After an update**, an update check: a note names what this version changed or added, with **Check now** and **Later**. Check now walks only those steps, each showing the current state with a choice to keep or change it, plus anything not set up yet (a provider, say, or the Button marks question when none of its boxes was ever touched). In this version: **Text selection** (whether KOAssistant's selection menu also opens in KOReader's own windows, with its state now and a choice to keep or change it). The check runs once per version; Later never asks again, and **Settings → Setup Wizard** runs any of its steps any time.
+
+**Settings → Setup Wizard** lists the topics (Connection, Privacy, Language, Icons, Button marks, Text selection, Gestures) with whether each is set up; a tap re-runs that step, **Run everything** the whole chain. A **Quick: Fresh start** reset (**Settings → Backup & Reset → Reset Settings...**) keeps your API keys and your subscription sign-in and offers the welcome chain when it is done (**Later** leaves it to **Run everything**). Everything the wizard sets can be changed later in Settings.
 
 ## Getting Started Checklist
 
@@ -35,7 +39,7 @@ After the wizard, complete these steps for the best experience:
 - [ ] **Add actions to gestures:** any book or general action can become a gesture (Manage Actions → hold the action → **+ Gesture Menu**; needs a restart). See [Custom Action Gestures](#custom-action-gestures).
 - [ ] **Pin actions to the file browser:** add book actions you use often to the file browser's long-press menu (Manage Actions → hold the action → **+ File Browser**).
 - [ ] **Hold any action button:** in the highlight menu, the dictionary popup, Quick Actions, the input dialog and the file browser menu, a long press on an action opens the same menu: its description; buttons that run it once another way (Quick answer, up to three models: your favorites, then recent picks, then your provider's fast model; No reasoning; with or without web search; **More models…**); then Add to or Remove from that menu, **Edit…**, and its other placements under **More…**. See [Actions and Menus](Actions-and-Menus).
-- [ ] **Try Generate Image:** turn a highlighted passage into an AI-generated illustration (highlight menu → Generate Image; needs an OpenAI, xAI, Gemini or OpenRouter key). See [Image Generation](Image-Generation).
+- [ ] **Try Generate Image:** turn a highlighted passage into an AI-generated illustration (highlight menu → Generate Image; needs an OpenAI, xAI, Gemini, OpenRouter or Replicate key, or a server of your own picked for images). See [Image Generation](Image-Generation).
 
 > **Tip:** edit a built-in action to always use the provider and model of your choice, whatever your main settings say. Dictionary actions, for example, benefit from a lighter model for speed. See [Actions and Menus](Actions-and-Menus).
 
@@ -49,9 +53,10 @@ Give each a gesture for one-tap access ([Gestures](#gestures)), or add them to a
 
 Assign **KOAssistant: Quick Settings** to a gesture for one-tap access to a two-column panel of commonly used settings.
 
-![Quick Settings panel](https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/QSpanel.png)
+A gesture works on the reading screen and in the file browser. A full page of KOAssistant's covers both (the Book Hub, a Group Hub and the Groups list, the X-Ray browser, Chat History, the notebooks list, the artifact browser, the picture gallery), so each such page's ☰ menu ends with a **Quick Settings** row that opens the panel over the page.
 
-*The screenshot shows an earlier version of the panel; today's has more tiles and no Temp tile.*
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/quick-settings-panel.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/quick-settings-panel.png" width="360" alt="Quick Settings in the file browser"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 - **Provider and Model:** switch between AI providers and models.
 - **Behavior and Domain:** change the communication style, the knowledge context and Research Mode (the Domain tile opens the Domain & Research picker).
@@ -60,9 +65,9 @@ Assign **KOAssistant: Quick Settings** to a gesture for one-tap access to a two-
 - **Book Tools:** turn AI Book Tools on or off (off by default), so the AI can look things up in the book to answer. A tap changes the global default; hold to set it for this book, the lookup effort, and how much of a short text is read whole. Marked "N/A" when your model can't use them.
 - **Quick Answer:** turn Quick Answer on or off by default, so new chats start with the ⚡ Quick chip on; hold to set it for this book, or for its **Preset settings…**.
 - **Spoiler Protection:** turn it on or off globally; hold for the per-book and global picker.
-- **Minimal Popup:** turn the chrome-less anchored response popup on or off; hold for its mode and action list.
-- **H.Bypass and D.Bypass:** turn Highlight Bypass and Dictionary Bypass on or off; hold to pick the bypass action.
-- **Language, Translate and Dictionary:** your primary response language, translation language and dictionary language. With a book open, hold one for that book's languages.
+- **Minimal Popup:** turn the chrome-less anchored response popup on or off; hold for its view, its shape, its font size and its action list (**All Settings…** there opens Settings → Minimal Popup).
+- **H.Bypass and D.Bypass:** turn Highlight Bypass and Dictionary Bypass on or off; hold to pick the bypass action. A bypass runs whatever KOReader's own long-press action is set to, so the tile is all you flip. Only under KOReader's **Do nothing** a tile reads **ON (not running)**, and turning it on then shows a notice that offers to change that setting ([Troubleshooting](Troubleshooting#bypass-or-highlight-menu-actions-do-not-appear)).
+- **Language, Translate and Dictionary:** your primary response language, translation language and dictionary language. The **Language** list starts with the switch **Answer in the Book's Language** ([Languages](Languages#the-ais-languages)). With a book open, hold **Language** for that book's languages. Hold **Translate** or **Dictionary** for that feature's quick panel: the few settings you change while reading, one to a row, each showing its value. For Translate: who translates (AI model or Google Translate, side by side), the translation language, Take Over KOReader's Translate, the text around the selection, saving translations as notes. For Dictionary: the dictionary language, the bypass and its action, short selections as a word, the context, saving answers as notes. A switch flips with a tap, a list opens with a tap, a held row shows that setting's help, **All Settings…** opens the full screen with everything else, and with a book open **This Book's Languages…** leads to the book's own languages and translator.
 - **Privacy & Data:** the Privacy & Data screen (Book Settings → Privacy & Data). A tap opens it on the open book's tab, or the values for all books when no book is open; a hold opens its Global tab. See [Privacy and Data](Privacy-and-Data#per-book-values).
 - **Chat History, Browse Notebooks and Browse Artifacts:** quick access to saved chats (all books), notebooks and cached artifacts.
 - **Groups:** the Groups list (every group's hub, settings and management).
@@ -76,27 +81,29 @@ In the reader, one more tile appears (the others shift to make room): **Quick Ac
 
 With a book open, a tile shows that book's own setting when it has one, marked "(book)": Domain, Language, Translate, Dictionary, Book Tools, Quick Answer and Web Search (the Privacy & Data tile opens the book's screen instead of showing a value). The Spoiler Protection tile names what overrides the global setting for the book ("(book)", "(research mode)" or "(book finished)"). A tap on an on/off tile still changes the global default.
 
-The panel's **gear icon** (top-left) opens **Sort Items** (reorder and show or hide the tiles) and **Align Buttons** (left-aligned or centered; Quick Settings starts left-aligned). The same tile manager is **Settings → Menus & Buttons → Quick Settings Items**, and the alignment is also **Settings → Display Settings → Panel Alignment**.
+The panel's **gear icon** (top-left) opens **Sort Items** (reorder and show or hide the tiles), **Align Buttons** (left-aligned or centered; Quick Settings starts left-aligned) and **How to Use This Panel** (a few sentences on what a tap, a hold and the gear do). The same tile manager is **Settings → Menus & Buttons → Quick Settings Items**, and the alignment is also **Settings → Display Settings → Panel Alignment**.
 
 ### Quick Actions
 
 Assign **KOAssistant: Quick Actions** to a gesture for fast access to reading-related actions. It works only while a book or document is open.
 
-![Quick Actions panel](https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/QApanelmore.png)
-
-*The screenshot shows an earlier version of the panel.*
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/quick-actions-panel.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/quick-actions-panel.png" width="360" alt="Quick Actions while reading a book of a group"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 - **Default actions:** X-Ray, Recap, About, Document Summary, Analyze Notes, Extract Key Insights, Key Arguments, Discussion Questions, Quiz, Suggest from Library.
 - **View Artifacts:** appears when the book has any artifacts. It opens a picker that shows each cached artifact with its progress and age (for example "X-Ray (100%, 3d ago)"). The picker gathers the thirteen per-action artifacts (X-Ray, X-Ray (Simple), Summary, Analysis, Recap, About, Notes Analysis, Key Arguments, Counterarguments, Discussion Questions, Quiz, Key Insights, Reading Guide) plus any section-scoped groups, AI Wiki entries, any pinned artifacts, a **Generated Images** entry (the book's image gallery) and a **Previous X-Ray Versions** entry (archived X-Ray snapshots) when those exist. See [Artifacts and Caching](Artifacts-and-Caching).
 - **Utilities:** Translate Page, Book Chat/Action, Continue Last Chat, General Chat/Action, Chat History, Notebook, View Artifacts, Group Hub (when the book is in a group), Book Hub, Book Settings, Quick Settings.
 
-You can add any book action to Quick Actions from Manage Actions (hold the action, then **+ Quick Actions**), and holding an action on the panel opens its long-press menu. The panel's **gear icon** (top-left) opens **Panel Actions** (reorder or remove actions), **Panel Utilities** (show, hide and reorder the utility buttons) and **Align Buttons** (Quick Actions starts centered). The two managers are also in the hamburger menu of Manage Actions, and at **Settings → Menus & Buttons → Panel Actions** and **Settings → Menus & Buttons → Panel Utilities**. Default actions can be removed too.
+You can add any book action to Quick Actions from Manage Actions (hold the action, then **+ Quick Actions**), and holding an action on the panel opens its long-press menu. The panel's **gear icon** (top-left) opens **Panel Actions** (reorder or remove actions), **Panel Utilities** (show, hide and reorder the utility buttons), **Align Buttons** (Quick Actions starts centered) and **How to Use This Panel**. The two managers are also in the hamburger menu of Manage Actions, and at **Settings → Menus & Buttons → Panel Actions** and **Settings → Menus & Buttons → Panel Utilities**. Default actions can be removed too.
 
 ## Gestures
 
 ### The wizard's gesture step
 
 The Setup Wizard's **Open it fast** step shows the two panels with the gesture each has, Quick Actions in the reader and Quick Settings in the file browser, and lets you pick any KOReader gesture for either ([The gesture picker](#the-gesture-picker)). When the bottom-right corner is free in both modes, one button assigns both to **tap bottom-right corner**. After an update the same step shows what you have and offers to keep it.
+
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/setup-wizard-gestures.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/setup-wizard-gestures.png" width="360" alt="The Setup Wizard's Open it fast step: the gesture each panel has"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 ### Manual Setup
 
@@ -119,9 +126,15 @@ Now the same tap gives you Quick Settings in the file browser and Quick Actions 
 
 **Settings → Gestures** lists KOAssistant's gesture actions with the gestures each one has now, whether they were set there or in KOReader's gesture manager: the built-in ones ([Available Gesture Actions](#available-gesture-actions)) and any action you added to the gesture menu. Tap an action for its own dialog: a **Remove** row per gesture it has, and **Add a gesture (reader)…** or **Add a gesture (file browser)…** for the modes it works in, which opens the gesture picker. Changes apply at once while KOReader's gesture plugin is loaded; otherwise they take effect after a restart, and the screen says so. A gesture bound to a KOAssistant action that no longer exists (one of your own actions that you deleted, for instance) is listed too, as "An action that no longer exists", with its **Remove** rows; deleting one of your own actions removes its gestures with it.
 
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/shortcuts-screen.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/shortcuts-screen.png" width="360" alt="The Gestures screen: Quick Actions and Quick Settings on a corner, the rest not set"></a><br>
+<sub>KOAssistant 0.26.0</sub>
+
 ### The gesture picker
 
 The picker lists KOReader's gesture sections with their free counts: Tap corner, Long-press on corner, One-finger swipe (the edge swipes and the short diagonal swipe), Double tap, Two-finger tap corner, Two-finger swipe, Spread and pinch, Two-finger rotation, and Multiswipes (offered while KOReader's multiswipes are on). A section lists its gestures; one in use shows what holds it ("Tap top-left corner: Toggle frontlight") and can still be picked: a confirm names the replacement, and the gesture then does only this (KOReader's own gesture manager can stack several actions on one gesture; the picker gives a gesture one). A gesture that already opens this action reads "(this one)" and offers to remove it. The corner long-presses carry a note while KOReader's "Ignore long-press on corners" setting is on.
+
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/shortcut-slot-picker.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/shortcut-slot-picker.png" width="360" alt="The gesture picker for Quick Settings: each kind of gesture with how many are free"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 ### Build a KOReader QuickMenu
 
@@ -195,13 +208,16 @@ Skip the highlight menu when you select text. Useful when you always want the sa
 
 1. Select text by long-pressing and dragging.
 2. Instead of the highlight menu, the AI action runs immediately.
-3. The response appears in the action's own view: short translations land in the minimal popup next to your selection, longer ones open Translate View, and most other actions use the full chat viewer. See [Chat Windows](Chat-Windows).
+3. The response appears in the action's own view: translations land in the minimal popup next to your selection (a long one scrolls there, and a tap opens Translate View), and most other actions use the full chat viewer. See [Chat Windows](Chat-Windows).
 
 Turn it on in **Settings → Highlight Settings → Enable Highlight Bypass**.
 
-The bypass steps aside in three cases:
+It takes over whatever KOReader does with selected text: its highlight menu under the default long-press action (**Ask with popup dialog**), or the action you chose there, such as Highlight, Translate or Wikipedia (KOReader's gear menu → Taps and gestures → Long-press on text). KOReader's setting is not changed. Turn the bypass off and KOReader does its own thing again, so if you like KOReader to highlight on a long-press and only sometimes want translations, the bypass's tile or gesture is all you flip. Only under **Do nothing**, where no long-press starts a selection, the bypass cannot run: turning it on then shows a notice with one button that sets KOReader's action to Ask with popup dialog (**Change It**) and one that leaves it (**Leave It**).
+
+The bypass steps aside in four cases:
 
 - the book has an X-Ray and your selection exactly matches an entry's name or alias: that entry opens instead (**Settings → Reading & Library → X-Ray → X-Ray Entry for Matching Selections**; see [Using X-Ray](Using-X-Ray));
+- the selection is short and **Settings → Highlight Settings → Short Selections as a Word** counts it as a word (off by default): it is looked up like a held word, in KOReader's dictionary or by the dictionary bypass's action ([Dictionary and Translation](Dictionary-and-Translation#dictionary-bypass));
 - a very long press at the end of the selection: KOReader's normal highlight menu opens;
 - the bypass action is Look up in X-Ray and the book has no X-Ray: the normal highlight menu opens.
 
@@ -254,7 +270,7 @@ A **shorter long-press interval** makes text selection easier. Go to KOReader's 
 After the basic setup, these pages show what else KOAssistant can do. For tips on getting better answers (models, behavior styles, domains), see [Prompts, Behaviors and Domains](Prompts-Behaviors-and-Domains).
 
 - [Contexts and Chat](Contexts-and-Chat): the chips row under the input field (Domain, Web, Tools, Quick, Scope, Attach, Spoiler) sets up one chat, and a long press opens the per-book or global default behind a chip; the ⚡ Quick chip gets a fast, brief reply.
-- [Chat Windows](Chat-Windows): short answers (Translate, Quick Define and Quick Explain by default) land in a small Minimal Popup at your selection; tap it to expand.
+- [Chat Windows](Chat-Windows): the answers of Translate, Quick Define and Quick Explain land in a small Minimal Popup at your selection; tap it to expand.
 - [Using X-Ray](Using-X-Ray): a browsable guide to the book, with section X-Rays, AI Wiki, checkpoints and version history; names are underlined as you read, and a tap opens a short card.
 - [Spoiler Protection](Spoiler-Protection): on by default; replies and X-Ray checkpoint installs stay within your reading position.
 - [Reading Analysis Actions](Reading-Analysis-Actions): recaps, summaries and a comprehension quiz, which can also be offered when you finish a chapter (off by default).

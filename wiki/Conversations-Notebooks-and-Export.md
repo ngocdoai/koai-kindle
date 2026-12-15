@@ -8,21 +8,55 @@ By default every chat is saved, except dictionary lookups and translations ([Dic
 
 ## Chat History
 
-**Settings → Chat History**: with a book open that has saved chats, it opens that book's chats, and the bottom-left up-arrow leads to the full list; the Chat History tile in Quick Settings always opens the full list. Its ☰ menu goes to the Notebooks and Artifacts browsers, groups the chats by domain (**View by Domain**) or by tag (**View by Tag**), and holds **Delete all chats**.
+**Settings → Chat History**: with a book open that has saved chats, it opens that book's chats, and the bottom-left up-arrow leads to the full list; the Chat History tile in Quick Settings always opens the full list. Its ☰ menu goes to the Notebooks and Artifacts browsers, groups the chats by domain (**View by Domain**) or by tag (**View by Tag**), and holds **Delete all chats** and **Quick Settings**.
 
 The document view lists, in order: a **Starred** folder with every starred chat across all documents (shown when any chat is starred), General AI Chats, Library Chats (comparisons and analyses across several books), then the books, the one with the newest chat first. With emoji menu icons on, entries carry a type prefix (💬 general, 📚 library, 📖 book); a starred chat carries a ★ in its list either way. Tap a document for its chat list; hold it for Open Book (books only), Delete All Chats, Cancel.
 
 **A chat's options** (select it): **Continue Chat**, **Rename**, **Tags**, **Star / Unstar**, **Pin Last Response as Artifact / Unpin from Artifacts**, **Export** (clipboard or file), **Open Book** (books only), **Delete Chat**. Chats get a 💬 prefix and tag entries a 🏷️ prefix with emoji icons on.
 
-**Continue Chat** checks what the chat was given before its stored context goes out again: a kind set to Never for the book since the chat stops it, with **Continue without the stored context** (your turns stay; the context saved with the chat is left out of the replies); continuing toward another provider than the one that answered asks once for the kinds still on Ask. Chats saved before v0.24.0 carry no record and open as before.
+**Continue Chat** opens the chat at once and asks nothing: opening a chat sends nothing. What the chat was given is checked when its stored context is about to go out again, at your **first reply**: a kind set to Never for the book since then stops it, with **Continue without the stored context** (your turns stay; the context saved with the chat is left out of the replies); a reply toward another provider than the one that answered asks once for the kinds still on Ask, and **Cancel** keeps what you typed. When the chat belongs to another book than the one on screen, the question says which book its answers are for. Chats saved before v0.24.0 carry no record and are not asked about.
+
+A chat that was started from text selected in a window carries a label before its title in the lists: **Footnote**, **Lookup** (KOReader's dictionary window, whatever its source holds), **Wikipedia**, **Chat**, **Saved result** or **Text window** ([Chat/Action on selected words](Chat-Windows#chataction-on-selected-words)); a chat about an X-Ray entry is labelled **X-Ray**.
 
 ## Export and save to file
 
 **Export** on a chat in Chat History offers **Copy to Clipboard** (the formatted text) or **Save to File** (Markdown or plain text, in your Export Style). The chat window's own **Export** (in its gear menu) only saves a file ([Chat Windows](Chat-Windows#copy-and-export)).
 
-**What is included** is set under **Settings → Chat & Export Settings → Content Format**: **Export Style** (Markdown, the default, or Plain Text, for Copy, Note and Save to File); **Copy Content** (default Full (metadata + chat)); **Note Content** (default Question + Response); **Save to File Content** (default Follow Copy Content); **Chat History Export** (default Ask every time). The formats: **Last response only** (the answer alone); **Question + Response** (a line with the action or chat name and the model, then your typed questions and the answers; the highlighted text is left out); **Full (metadata + chat)** (a header with the title, date, book and model, the highlighted text, then your questions and the answers, no context messages); **Everything (debug)** (the same plus every context message, long ones shortened). "Ask every time" shows a picker before each export.
+**What is included** is set under **Settings → Chat & Export Settings → Content Format**: **Export Style** (Markdown, the default, or Plain Text, for Copy, Note and Save to File); **Copy Content** (default Whole chat + metadata); **Note Content** (default Whole chat); **Save to File Content** (default Follow Copy Content); **Chat History Export** (default Ask every time). The formats: **Last response only** (the answer alone); **Whole chat** (a line with the action or chat name and the model, then every message you typed and every answer, in order; the highlighted text is left out; a note saved from an action you typed nothing for is shorter, see [Save to Note](Contexts-and-Chat#save-to-note)); **Whole chat + metadata** (a header with the title, date, book and model, the highlighted text, then your messages and the answers, no context messages); **Everything (debug)** (the same plus every context message, long ones shortened). "Ask every time" shows a picker before each export.
 
 **Where files go**: **Settings → Chat & Export Settings → Save Location**: the **KOAssistant exports folder** (the default, `koassistant_exports/` under KOReader's data folder), a **Custom folder** (the folder picker opens when you pick it), or **Ask every time**. In the exports or custom folder, files are sorted into `book_chats/`, `general_chats/` and `library_chats/`. The **Save book chats alongside books** row (off by default) puts book chats in a `chats/` folder next to the book instead; general and library chats always use the central folder. File names read `[book title]_[chat title]_[YYYYMMDD_HHMMSS].md` (`.txt` in Plain Text), spaces turned into underscores: the book title cut to about 30 characters (left out next to the book), the chat title cut to about 25, and a time. From Chat History the chat title is the saved chat's title (yours if you renamed it) and the time is the chat's last save; from the chat window it is the action's name (none for a typed question) and the time the chat started (its last save for a chat reopened from Chat History).
+
+## Export saved answers for Anki
+
+The answers you saved as notes in a book ([Save to Note](Contexts-and-Chat#save-to-note), the Minimal Popup's **+**, or saved automatically) can be written as a text file that [Anki](https://apps.ankiweb.net) imports, one card per highlight: the passage on one side, its note on the other. Nothing is sent anywhere and no AI request is made.
+
+**To export one book:** open the book's [Book Hub](Book-Settings-and-Book-Hub#the-book-hub), tap the ☰ menu, then **Export saved answers for Anki**. A notice says how many answers were exported and where the file is. It lands in an `anki/` folder of your export folder (the Save Location above; with **Ask every time** you pick the folder), named after the book.
+
+**To export every book into one file:** **Settings → Saved Answers & Anki → Export All Books' Saved Answers for Anki**. It writes `KOAssistant_All_Books_Anki.txt` into the same folder, with the saved answers of every book in KOReader's history that is still on the device. Each row names its book and carries it as a tag, so in Anki you can filter, move or delete the cards of one book. The rows and their ids are the same as in a book's own file, so importing both adds nothing twice.
+
+**In Anki:** **File → Import**, pick the file, choose your note type and deck. The file is a `.txt` file, which Anki reads exactly as it reads a `.csv`; it says by itself that it is tab-separated and holds HTML, and which column is the tags.
+
+**What a row holds:**
+
+| Column | Holds |
+|---|---|
+| **ID** | When the highlight was made. It never changes, so the same highlight is the same row at every export |
+| **Front** | The highlighted passage |
+| **Back** | The note as it reads now: the saved answer, with anything you added or corrected. A definition's bold words and lists stay formatted. The line that shows a kept definition's headword is left out (see **Headword**) |
+| **Book**, **Chapter**, **Page** | Where the highlight is |
+| **Kind** | The action that made the answer (Translate, Quick Define, …) |
+| **Tags** | `KOAssistant`, the action, and the book's title |
+| **Model** (left out until you tick it) | What answered: the AI model, or the dictionary's name for a definition kept from KOReader's dictionary. Empty for answers saved before version 0.26 |
+| **Saved** (left out until you tick it) | The day the answer was saved (the newest one, when a note holds several) |
+| **Headword** (left out until you tick it) | For a definition kept from KOReader's dictionary: the word the dictionary lists it under ("sow" for a highlighted "sowed"). Filled by your choice under **Settings → Dictionary Settings → Headword in the Note**: only when it is not the highlighted word (the default), always, or never |
+
+**Your columns:** **Settings → Saved Answers & Anki → Anki Columns** lists every column. Tap one to tick it into the file or out of it; hold one to move it up or down or to **Rename…** it; the ☰ menu resets the list. Each row says what the column holds, whatever you call it. It is one setup for all books, used by a book's own file and by the file for all books. With **Tags** unticked the file still ends with an empty tags column: without one, Anki takes another column (the book's title, say) for tags.
+
+- **Which answers:** those saved by Translate, Quick Define and Dictionary, unless you change the list under **Settings → Saved Answers & Anki → Answers Exported for Anki**. A definition you kept from KOReader's own dictionary ([keeping a definition](Dictionary-and-Translation#keeping-a-definition-from-koreaders-dictionary)) goes with Dictionary; its Kind reads "KOReader dictionary". A long explanation kept as a note is left out until you tick its action; ticked, it is exported the next time. Notes you wrote yourself on a highlight with no saved answer are not exported (KOReader's own **Export highlights** has them).
+- **Exporting again:** every export writes the whole file again, so export whenever you like and import the same file. Anki recognises the notes it already has: in its import window, **Existing notes** set to **Preserve** adds only the new ones and leaves what you changed in Anki alone, **Update** also brings in notes you corrected in KOReader.
+- **Your own note type:** Anki fills a note type's fields from the columns of the same name, so **Front** and **Back** fill Anki's stock note types with no mapping, and the other columns are simply left out there. If your note type has other field names, give the columns those names under **Settings → Saved Answers & Anki → Anki Columns** (hold a column, **Rename…**) and they fill by themselves too, in whatever order the columns stand. A note type whose first field is an id (a number or a time of its own) gets the **ID** column there, and the same words highlighted in two places stay two notes.
+- **The headword goes with the word, never with the definition:** on a card you also review the other way round, the Back is the question, and a headword printed there would be its answer. So the Back never holds the headword of the card's own word, whatever the note in the book shows; a note type shows the **Headword** column where it belongs, beside the Front (`{{#Headword}} ({{Headword}}){{/Headword}}` after `{{Front}}` shows it only when there is one). Anki's stock note types have no field for it and simply leave it out. A definition you added from a second dictionary popup is another word's: its headword stays in the Back, in bold above that definition.
+- **Right-to-left books (Arabic, Hebrew, …):** Anki lays a whole card out in one direction, so on a card with an Arabic passage and an English answer the full stop of one side lands at the wrong end. The file leaves your text as it is; a side's direction is said in the note type, once. In Anki, **Tools → Manage Note Types → Cards**: write `<div dir="rtl">{{Front}}</div>` where the front template has `{{Front}}`, and `<div dir="ltr">{{Back}}</div>` where the back template has `{{Back}}` (your own field names if you changed them; the two values swapped if the answers are the right-to-left side). `dir="auto"` lets each card decide by its first letter, which goes wrong for a definition that starts with the looked-up word.
 
 ## Notebooks
 
@@ -44,7 +78,7 @@ Changing the location offers to move every existing notebook (Custom folder asks
 
 ### Saving to a notebook
 
-- **From the highlight menu:** select text in the book and tap **Add to notebook (KOA)**; the selection is appended to the book's notebook (created if needed) with a timestamp and page information, no AI call. The button is off by default; the **Show Add to Notebook button** row under **Settings → Menus & Buttons** turns it on, effective the next time the menu opens.
+- **From the highlight menu:** select text in the book and tap **Add to notebook**; the selection is appended to the book's notebook (created if needed) with a timestamp and page information, no AI call. The button is off by default; the **Show Add to Notebook button** row under **Settings → Menus & Buttons** turns it on, effective the next time the menu opens.
 - **From the chat window:** the **Notebook** button (book chats only) offers **Add Chat to Notebook** (the latest answer, with the chat's first question and its highlighted text), **Add (choose format)...** (the same, as Question + Response or Last response only this once), **View Notebook** and **Edit Notebook** (both over the chat window); with no notebook yet only the two Add rows show, and the first save creates it.
 - **From a text selection:** select two or more words (or hold one word longer) in any book-scoped KOAssistant window (the chat window, the X-Ray browser, the quiz, the Sources and Reasoning viewers, and with enhanced text selection KOReader's own text viewer and dictionary popup) and tap **Add to Notebook**; the selection is appended with a timestamp header. General and library chats have no book to target, so the button is hidden there. A toast names the book, which matters when the window's content belongs to a book other than the open one.
 
@@ -52,8 +86,8 @@ Changing the location offers to move every existing notebook (Custom folder asks
 
 ### Reading and editing a notebook
 
-- **Browse all notebooks:** **Settings → Browse Notebooks**, newest change first; its ☰ menu goes to Chat History and the artifact browser.
-- **From the file browser:** long-press a book → **Notebook (KOA)** (when one exists).
+- **Browse all notebooks:** **Settings → Browse Notebooks**, newest change first; its ☰ menu goes to Chat History and the artifact browser, and to **Quick Settings**.
+- **From the file browser:** long-press a book → **Notebook** (when one exists).
 - **From the chat window:** the Notebook button's View or Edit.
 - **Outside KOReader:** the `.md` file opens in any Markdown editor or in Obsidian.
 

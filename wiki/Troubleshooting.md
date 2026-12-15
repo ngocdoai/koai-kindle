@@ -34,6 +34,9 @@ If Recap, Explain in Context, Analyze in Context or a custom action with `{book_
 
 **Book text is asked for the first time an action wants it.** If you answered "Not for this book", the book's value is Never: Book Settings → Privacy & Data → Book text sets it back to Follow global or Allow. For all books:
 
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/troubleshooting-privacy-table.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/troubleshooting-privacy-table.png" width="360" alt="Privacy & Data, page 2: Text Extraction, with book text on Ask"></a><br>
+<sub>KOAssistant 0.26.0</sub>
+
 1. Open **Settings → Privacy & Data → Text Extraction**.
 2. Set **Book text** to Ask (the question comes back) or Allow (no question).
 3. On Allow a notice explains the token cost; that is expected.
@@ -126,10 +129,17 @@ Check the auto-save rows under **Settings → Chat & Export Settings**, or save 
 
 ## Bypass or highlight menu actions do not appear
 
-KOReader's own text selection settings can get in the way. In a book, open KOReader's gear menu → Taps and gestures → Long-press on text:
+KOReader's own text selection settings decide what a long-press does while no bypass is on. In a book, open KOReader's gear menu → Taps and gestures → Long-press on text:
 
-- **Dictionary on single word selection** must be on for dictionary bypass to work; off, a single word is handled like a longer selection (highlight bypass when that is on, otherwise the highlight menu).
-- The long-press action chosen below it must be **Ask with popup dialog** for the highlight menu actions and highlight bypass to work; with any other choice KOReader skips its highlight menu and KOAssistant's actions with it; holding the press a moment longer still opens the menu.
+- The long-press action must be **Ask with popup dialog** (the default) for KOReader's highlight menu, and KOAssistant's actions in it, to open. With any other choice KOReader does that instead (Highlight, Translate and so on); holding the press a moment longer still opens the menu.
+- **Dictionary on single word selection**, turned off, makes a held word selected text, so it gets the long-press action too.
+- **Do nothing** turns long-presses on text off altogether.
+
+A bypass does not depend on these. While Highlight Bypass, Dictionary Bypass or **Short Selections as a Word** is on, it takes its touch whatever KOReader's long-press action is, and when you turn it off KOReader does its own thing again. KOAssistant changes none of KOReader's settings for it. The one exception is **Do nothing**: no long-press starts a selection then, so there is nothing to take over. Turn a bypass on under it and a notice says so and offers to set the action to Ask with popup dialog (**Change It**; **Leave It** keeps KOReader as it is). Until then the bypass's Quick Settings tile reads **ON (not running)**.
+
+## I cannot find a setting
+
+**Settings → Search Settings**: type a word of the setting's name ("anki", "bypass", "streaming"). The results say where each row is; **Open** takes you there, and **Walk me there** shows the way step by step. It is KOReader's own menu search: in KOAssistant's own Settings window (the one **More Settings…** in the Quick Settings panel and the Settings gesture open) it covers KOAssistant's rows alone; opened from KOReader's Tools menu it covers KOReader's own menus too, as KOReader's **Menu search** does (which finds KOAssistant's rows as well). Every row is also listed on the [Settings Reference](Settings-Reference).
 
 ## Settings reset
 
@@ -139,7 +149,7 @@ After a problematic update, or for a fresh start: **Settings → Backup & Reset 
 - **Action problems?** **Quick: Actions only** resets every action setting, keeps everything else.
 - **Strange behaviour after an update?** **Quick: Settings only** is the safest first step. After a manual update, restart KOReader and see [Manual update](Backups-and-Updates#manual-update): a clean install rules out files left from an older version.
 - **Many things broken?** **Quick: Fresh start** resets everything except your API keys and subscription sign-in, languages, gesture registrations and chats. It then offers the Setup Wizard's welcome chain; **Later** leaves it to **Run everything** in **Settings → Setup Wizard**.
-- **Want to redo the provider, privacy, language, icons, button marks or gestures?** **Settings → Setup Wizard** lists each topic with its state; a tap re-runs that step.
+- **Want to redo the provider, privacy, language, icons, button marks, text selection or gestures?** **Settings → Setup Wizard** lists each topic with its state; a tap re-runs that step.
 - **Exact control?** **Custom reset...** lists what to reset.
 
 A long press on any reset row shows exactly what it resets and keeps. The options are described on [Backups and Updates](Backups-and-Updates#reset-settings).

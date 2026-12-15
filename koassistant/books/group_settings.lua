@@ -14,8 +14,8 @@ screen with "Re-apply to all". Leaving a group (or deleting it) turns that
 group's markers on the book into follow-global. Joining a group that has
 settings asks once per add (offerJoin).
 
-Wave 1 = domain, research mode, Background, spoiler protection, automatic
-X-Ray, the categories and depth of new X-Rays, where carried entries are
+Wave 1 = domain, research mode, Background, spoiler protection, the image
+style (#132), automatic X-Ray, the categories and depth of new X-Rays, where carried entries are
 listed (#116), the three per-book languages, and the five privacy values a
 book can hold (B316, B395 slice 4: a group's Never keeps that kind of every
 member from every provider, as a book's own does)
@@ -45,8 +45,8 @@ end
 function GroupSettings.keys()
     local BS = bookSettings()
     return {
-        BS.KEY_DOMAIN, BS.KEY_RESEARCH, BS.KEY_BACKGROUND, BS.KEY_SPOILER_FREE, BS.KEY_XRAY_AUTO,
-        BS.KEY_XRAY_CATEGORIES, BS.KEY_XRAY_STATUS, BS.KEY_XRAY_DEPTH, BS.KEY_XRAY_TYPE,
+        BS.KEY_DOMAIN, BS.KEY_RESEARCH, BS.KEY_BACKGROUND, BS.KEY_SPOILER_FREE, BS.KEY_IMAGE_STYLE,
+        BS.KEY_XRAY_AUTO, BS.KEY_XRAY_CATEGORIES, BS.KEY_XRAY_STATUS, BS.KEY_XRAY_DEPTH, BS.KEY_XRAY_TYPE,
         BS.KEY_XRAY_SPACING, BS.KEY_XRAY_CARRIED,
         BS.KEY_RESPONSE_LANG, BS.KEY_TRANSLATION_LANG, BS.KEY_DICTIONARY_LANG, BS.KEY_TEXT_LANG,
         BS.KEY_TEXT_EXTRACTION, BS.KEY_HIGHLIGHTS_SHARING, BS.KEY_ANNOTATIONS_SHARING,
@@ -64,6 +64,7 @@ function GroupSettings.keyLabel(key)
         [BS.KEY_DOMAIN] = _("Domain"),
         [BS.KEY_BACKGROUND] = _("Background"),
         [BS.KEY_SPOILER_FREE] = _("Spoiler protection"),
+        [BS.KEY_IMAGE_STYLE] = _("Image style"),
         [BS.KEY_RESEARCH] = _("Research mode"),
         [BS.KEY_XRAY_AUTO] = _("Automatic X-Ray"),
         [BS.KEY_XRAY_CATEGORIES] = _("New X-Ray categories"),
@@ -119,6 +120,7 @@ function GroupSettings.valueLabel(key, v, features, facade)
     if key == BS.KEY_SPOILER_FREE or key == BS.KEY_RESEARCH then
         return v and _("On") or _("Off")
     end
+    if key == BS.KEY_IMAGE_STYLE then return BS.imageStyleLabel(v, features) end
     if key == BS.KEY_XRAY_AUTO then return v == "on" and _("On") or _("Off") end
     if key == BS.KEY_XRAY_CATEGORIES then
         return BS.xrayCategoriesLabel(v ~= "full" and v or nil)
@@ -396,6 +398,13 @@ function GroupSettings.offerJoin(group_id, paths, host, done)
 end
 
 -- ---------------------------------------------------------------- the screen
+-- The Group Settings screen on screen now. There is ONE at a time (B852): a
+-- value's Apply question refreshes through the screen the picker was opened
+-- FROM, whose own dialog is long closed, while the picker's close has already
+-- shown the screen again. Without this the refresh put a third screen on top
+-- of that second one: Close took two taps, and the copy underneath was stale.
+local shown_dialog
+
 --- opts: { group_id, plugin, ui, on_close }
 function GroupSettings.show(opts)
     opts = opts or {}
@@ -412,7 +421,11 @@ function GroupSettings.show(opts)
     local features = plugin and plugin.settings and plugin.settings:readSetting("features") or {}
     local dialog
     local function closeDialog()
-        if dialog then UIManager:close(dialog); dialog = nil end
+        if dialog then
+            UIManager:close(dialog)
+            if shown_dialog == dialog then shown_dialog = nil end
+            dialog = nil
+        end
     end
     local function reopen()
         closeDialog()
@@ -460,6 +473,8 @@ function GroupSettings.show(opts)
     row(T(_("Research mode: %1"), value(BS.KEY_RESEARCH)), picker(BS.showDomainResearch))
     row(T(_("Background: %1"), value(BS.KEY_BACKGROUND)), picker(BS.showBackgroundEditor))
     row(T(_("Spoiler protection: %1"), value(BS.KEY_SPOILER_FREE)), picker(BS.showSpoilerFree))
+    -- #132: one look for the pictures of a series' volumes
+    row(T(_("Image style: %1"), value(BS.KEY_IMAGE_STYLE)), picker(BS.showImageStylePicker))
     local xray_set = 0
     for _idx, key in ipairs(XRAY_KEYS) do
         if facade:has(key) then xray_set = xray_set + 1 end
@@ -596,10 +611,14 @@ function GroupSettings.show(opts)
         buttons = rows,
         -- A tap outside is Back on the sub-screen, Close on the main one (B360)
         tap_close_callback = function()
+            if shown_dialog == dialog then shown_dialog = nil end
             dialog = nil
             if not on_main then showSection(nil) elseif opts.on_close then opts.on_close() end
         end,
     }
+    -- the screen shown by somebody else's refresh goes first (B852)
+    if shown_dialog then UIManager:close(shown_dialog) end
+    shown_dialog = dialog
     UIManager:show(dialog)
 end
 

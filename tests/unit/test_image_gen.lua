@@ -254,7 +254,10 @@ local function runAll()
                 local config = { provider = "anthropic", features = {} }
                 ImageGenerator._generateImpl("a castle", config, settings, nil, {})
                 local dialog = shown[1]
-                TestRunner:assert(dialog and dialog.title:find("can't make images", 1, true), "the question")
+                TestRunner:assert(dialog and dialog.title:find("is not one of the image providers KOAssistant knows.", 1, true),
+                    "the question")
+                TestRunner:assertEquals(dialog.title:sub(-#"\n\nMake images with:"), "\n\nMake images with:",
+                    "the choices stand right under the question")
                 TestRunner:assertEquals(#dialog.buttons, 3, "the two keyed providers and Cancel")
                 TestRunner:assertEquals(dialog.buttons[1][1].text, "xAI (Grok)")
                 dialog.buttons[3][1].callback()  -- Cancel
@@ -364,7 +367,7 @@ local function runAll()
     TestRunner:test("resolveImageModel: default, retired, explicit", function()
         TestRunner:assertEquals(ModelLists.resolveImageModel("openai", nil), "gpt-image-2.6-flare")
         TestRunner:assertEquals(ModelLists.resolveImageModel("openai", "default"), "gpt-image-2.6-flare")
-        TestRunner:assertEquals(ModelLists.resolveImageModel("gemini", ""), "gemini-nano-banana-2.1")
+        TestRunner:assertEquals(ModelLists.resolveImageModel("gemini", ""), "gemini-nano-banana-3")
         TestRunner:assertEquals(ModelLists.resolveImageModel("xai", "grok-imagine-image-quality"),
             "grok-imagine-image-2.0", "xAI serves the retired id with 2.0")
         TestRunner:assertEquals(ModelLists.resolveImageModel("xai", "grok-imagine-image-pro"), "grok-imagine-image-2.0")
@@ -505,7 +508,7 @@ local function runAll()
     print("  [OpenRouter (S3)]")
     TestRunner:test("OpenRouter's list and the default; it draws under Follow main provider", function()
         TestRunner:assertEquals(ModelLists.getDefaultImageModel("openrouter"), "openai/gpt-image-2.5-flare")
-        TestRunner:assertEquals(#ModelLists.getImageModels("openrouter"), 6)
+        TestRunner:assertEquals(#ModelLists.getImageModels("openrouter"), 9)
         withApikeys({ openrouter = "sk-or-real-key" }, function()
             local settings = mockSettings({})
             TestRunner:assertEquals(ImageGenerator.effectiveProvider({}, "openrouter", settings), "openrouter")
@@ -540,13 +543,13 @@ local function runAll()
         local klein = body("black-forest-labs/flux-3-image-klein", "draft")
         TestRunner:assertEquals(klein.resolution, "1K", "Klein: as probed (6 s, $0.009)")
         TestRunner:assertEquals(klein.aspect_ratio, "3:4")
-        TestRunner:assertEquals(klein.output_format, nil)
+        TestRunner:assertEquals(klein.output_format, "jpeg", "Klein lists jpeg and png (catalog 2026-12-08)")
         TestRunner:assertEquals(body("black-forest-labs/flux-3-image-klein", "best").resolution, "2K")
         TestRunner:assertEquals(body("bytedance-seed/seedream-5-0-flash", "best").resolution, "2K")
         local recraft = body("recraft/recraft-v4.1-flash", "best", "landscape")
         TestRunner:assertEquals(recraft.resolution, nil)
         TestRunner:assertEquals(recraft.quality, nil)
-        TestRunner:assertEquals(recraft.aspect_ratio, "4:3", "the nearest of the five it lists")
+        TestRunner:assertEquals(recraft.aspect_ratio, "3:2", "Landscape exactly: Recraft lists 3:2 since (catalog 2026-12-08)")
         TestRunner:assertEquals(body("google/gemini-nano-banana-2.1", "draft", "auto").aspect_ratio, nil,
             "Let the model choose: none")
     end)
@@ -869,6 +872,57 @@ local function runAll()
                 TestRunner:assert(cap.status_text:find("Generating image with OpenAI", 1, true), cap.status_text)
             end)
         end)
+    end)
+    TestRunner:test("Storyboard: the writer gets the style's rule for a passage; the framed prompt its words", function()
+        withApikeys({ openai = "sk-real-key" }, function()
+            withRun("First panel: a girl runs. Second panel: she reaches the rocks.", function(cap)
+                ImageGenerator._askAndRun("openai", "Mara ran to the rocks. She climbed.",
+                    config({ image_gen_style = "storyboard" }), mockSettings({}), nil, {})
+                TestRunner:assert(cap.writer.cfg.system.text:find("- The style is a storyboard", 1, true),
+                    "the rule is in the writer's instructions")
+                local material = cap.writer.messages[#cap.writer.messages].content
+                TestRunner:assert(material:find("<style>a wordless storyboard of three or four panels in reading order</style>", 1, true),
+                    material)
+            end)
+            -- another style: the instructions as they were
+            withRun("A girl on black rocks.", function(cap)
+                ImageGenerator._askAndRun("openai", "Mara ran.", config({ image_gen_style = "film" }), mockSettings({}), nil, {})
+                TestRunner:assert(not cap.writer.cfg.system.text:find("storyboard", 1, true), "no rule")
+                local material = cap.writer.messages[#cap.writer.messages].content
+                TestRunner:assert(material:find("<style>a cinematic film still</style>", 1, true), material)
+            end)
+            -- an X-Ray entry: the entry's instructions without the rule (it
+            -- has no moments), the style's words still in its material
+            withRun("A girl in a red scarf.", function(cap)
+                ImageGenerator._askAndRun("openai", "Mara", config({ image_gen_style = "storyboard",
+                    enable_book_text_extraction = true }), mockSettings({}),
+                    nil, { entry = { name = "Mara", type = "person", description = "A red scarf." } })
+                TestRunner:assert(cap.writer, "the writer was asked")
+                local system = cap.writer.cfg.system.text
+                TestRunner:assert(system:find("<entry_to_draw>", 1, true), "the entry's instructions")
+                TestRunner:assert(not system:find("- The style is a storyboard", 1, true), "no rule for an entry")
+                local material = cap.writer.messages[#cap.writer.messages].content
+                TestRunner:assert(material:find("<style>a wordless storyboard of three or four panels in reading order</style>", 1, true),
+                    material)
+            end)
+            -- the writer off: the style's words as the prompt's line
+            withRun("unused", function(cap)
+                ImageGenerator._askAndRun("openai", "Mara ran.", config({ image_gen_writer = false,
+                    image_gen_style = "storyboard" }), mockSettings({}), nil, {})
+                TestRunner:assertEquals(cap.image.prompt,
+                    "Mara ran.\n\nStyle: a wordless storyboard of three or four panels in reading order.")
+            end)
+        end)
+    end)
+    TestRunner:test("Prompt template…: Storyboard's rule in the writer's instructions, the framed line without the writer", function()
+        local rule = require("koassistant.images.prompt_writer").styleRule({ image_gen_style = "storyboard" })
+        local text = ImageGenerator.promptTemplateText({ image_gen_style = "storyboard" })
+        TestRunner:assert(text:find(rule, 1, true), "the rule is shown")
+        TestRunner:assert(not ImageGenerator.promptTemplateText({ image_gen_style = "film" }):find(rule, 1, true),
+            "another style: no rule")
+        local plain = ImageGenerator.promptTemplateText({ image_gen_style = "storyboard", image_gen_writer = false })
+        TestRunner:assert(not plain:find(rule, 1, true), "the writer off: no writer, no rule")
+        TestRunner:assert(plain:find("\n\nStyle: a wordless storyboard of three or four panels in reading order.", 1, true), plain)
     end)
     TestRunner:test("a writer that fails leaves the framed prompt, said in one line", function()
         withApikeys({ openai = "sk-real-key" }, function()
@@ -1441,7 +1495,7 @@ local function runAll()
             withRun("unused", function(cap)
                 ImageGenerator._regenerateImpl({ name = "x.jpg", entry = { prompt = "A lamp." }, prompt = "A lamp." },
                     config({}), mockSettings({}))
-                TestRunner:assert(cap.shown[1] and cap.shown[1].title:find("can't make images", 1, true),
+                TestRunner:assert(cap.shown[1] and cap.shown[1].title:find("Make images with:", 1, true),
                     cap.shown[1] and cap.shown[1].title)
                 TestRunner:assertEquals(cap.image, nil)
             end)
@@ -1549,8 +1603,10 @@ local function runAll()
         local popup
         local plugin = {
             settings = { data = { features = features }, flush = function() end,
-                readSetting = function(_self, k) return k == "features" and features or nil end },
+                readSetting = function(_self, k) return k == "features" and features or nil end,
+                saveSetting = function(_self, k, v) if k == "features" then features = v end end },
             updateConfigFromSettings = function() end,
+            getCurrentModel = function() return "claude-big" end,
             imageStyleItems = function(_self, _after)
                 return {
                     { text = "Book illustration", checked_func = function() return features.image_gen_style == "illustration" end,
@@ -1621,12 +1677,31 @@ local function runAll()
             -- the writer off, picked in the Prompt list: nothing reads the picks
             by.style.items[1].callback()
             TestRunner:assertEquals(popup.title, "Prompt")
-            TestRunner:assert(popup.items[1].checked_func() and not popup.items[2].checked_func(),
-                "the list stands on Written by AI")
-            pick("Written by AI, from the passage, the entries and your note")
+            -- who writes it (B850): the chat model, the fast model, another model, or nobody
+            TestRunner:assertEquals(#popup.items, 4)
+            TestRunner:assertEquals(popup.items[1].text, "Written by AI: chat model (claude-big)")
+            TestRunner:assert(popup.items[2].text:find("^Written by AI: fast model %(claude"), popup.items[2].text)
+            TestRunner:assertEquals(popup.items[3].text, "Written by AI: another model…")
+            TestRunner:assert(popup.items[3].opens_dialog, "the model list is a window of its own")
+            TestRunner:assertEquals(popup.items[4].text, "The passage as is, with your note and the style")
+            TestRunner:assert(popup.items[1].checked_func() and not popup.items[2].checked_func()
+                and not popup.items[4].checked_func(), "the list stands on the chat model")
+            pick("Written by AI: chat model (claude-big)")
             TestRunner:assert(features.image_gen_writer ~= false, "picking the value it has changes nothing")
+            TestRunner:assertEquals(features.image_gen_writer_model, "chat")
             pick("The passage as is, with your note and the style")
             TestRunner:assertEquals(features.image_gen_writer, false)
+            by.style.items[1].callback()
+            TestRunner:assert(popup.items[4].checked_func() and not popup.items[1].checked_func(),
+                "the writer off: no model row is marked")
+            pick(popup.items[2].text)
+            TestRunner:assert(features.image_gen_writer ~= false, "a pick of who writes turns the writer on")
+            TestRunner:assertEquals(features.image_gen_writer_model, "fast")
+            by.style.items[1].callback()
+            TestRunner:assert(popup.items[2].checked_func(), "and the list stands on it")
+            pick("The passage as is, with your note and the style")
+            TestRunner:assertEquals(features.image_gen_writer, false)
+            TestRunner:assertEquals(features.image_gen_writer_model, "fast", "the writer's model is kept for the next time")
             rows = ImageOptions.rows(plugin, spec, rebuild)
             for _idx, r in ipairs(rows) do by[r.id] = r end
             TestRunner:assert(by.picture.items[2].enabled == false, "the picks button grays with the writer off")
@@ -1674,6 +1749,149 @@ local function runAll()
         end)
     end)
 
+    TestRunner:test("Prompt writer's list (B850): the chat model, the fast model, or a model of its own from the model list", function()
+        local ModelLists = require("koassistant.request.model_lists")
+        local real_tier, real_switch = ModelLists.resolveTierTarget, package.loaded["koassistant.ui.model_switch"]
+        ModelLists.resolveTierTarget = function(p, tier)
+            if tier == "fast" and p == "anthropic" then return "anthropic", "claude-fast" end
+            return nil
+        end
+        local shown_list
+        package.loaded["koassistant.ui.model_switch"] = {
+            show = function(_plugin, on_switched, opts) shown_list = { done = on_switched, opts = opts } end,
+        }
+        local features = { provider = "anthropic" }
+        local updated, afters, menu_updates = 0, 0, 0
+        local plugin = {
+            settings = { data = { features = features }, flush = function() end,
+                readSetting = function(_self, k) return k == "features" and features or nil end,
+                saveSetting = function(_self, k, v) if k == "features" then features = v end end },
+            updateConfigFromSettings = function() updated = updated + 1 end,
+            getCurrentModel = function() return "claude-big" end,
+            getProviderDisplayName = function(_self, id) return id == "openai" and "OpenAI" or id end,
+        }
+        plugin.imageWriterModelItems = function(self, after) return ImageOptions.writerModelItems(self, after) end
+        local ok, err = pcall(function()
+            local PromptWriter = require("koassistant.images.prompt_writer")
+            local items = ImageOptions.writerModelItems(plugin, function() afters = afters + 1 end)
+            local function texts()
+                local out = {}
+                for _i, it in ipairs(items) do out[#out + 1] = (it.checked_func() and "[x] " or "[ ] ") .. it.text_func() end
+                return table.concat(out, " | ")
+            end
+            TestRunner:assertEquals(texts(), "[x] Chat model (claude-big) | [ ] Fast model (claude-fast) | [ ] Another model…",
+                "each choice names its model; the chat model by default")
+            TestRunner:assertEquals(updated, 0, "building the list writes nothing (the menu search builds it)")
+            TestRunner:assertEquals(ImageOptions.writerModelLabel(features), "Chat model")
+            items[2].callback()
+            TestRunner:assertEquals(features.image_gen_writer_model, "fast")
+            TestRunner:assertEquals(ImageOptions.writerModelLabel(features), "Fast model")
+            -- Another model…: the usual model list; closing it changes nothing
+            items[3].callback({ updateItems = function() menu_updates = menu_updates + 1 end })
+            TestRunner:assertEquals(shown_list.opts.title, "Prompt writer")
+            TestRunner:assertEquals(shown_list.opts.current, false, "no model picked yet: no row marked")
+            TestRunner:assertEquals(features.image_gen_writer_model, "fast", "nothing changes until a model is picked")
+            shown_list.opts.pick("openai", "gpt-big")
+            shown_list.done()
+            TestRunner:assertEquals(features.image_gen_writer_model, "pick")
+            TestRunner:assertEquals(features.image_gen_writer_pick.provider .. "/" .. features.image_gen_writer_pick.model, "openai/gpt-big")
+            TestRunner:assertEquals(menu_updates, 1, "the Settings list draws again")
+            TestRunner:assertEquals(afters, 1, "and the caller's popup")
+            TestRunner:assertEquals(texts(),
+                "[ ] Chat model (claude-big) | [ ] Fast model (claude-fast) | [x] Another model (gpt-big · OpenAI)",
+                "a model of another provider is named with it")
+            TestRunner:assertEquals(ImageOptions.writerModelLabel(features), "gpt-big")
+            local p, m = PromptWriter.target(features, "anthropic")
+            TestRunner:assertEquals(p .. "/" .. m, "openai/gpt-big", "the writer's request goes there")
+            -- back on the chat model, the picked model stays on its row and leads the list, unmarked
+            items[1].callback()
+            TestRunner:assertEquals(features.image_gen_writer_model, "chat")
+            TestRunner:assertEquals(texts(),
+                "[x] Chat model (claude-big) | [ ] Fast model (claude-fast) | [ ] Another model (gpt-big · OpenAI)")
+            items[3].callback()
+            TestRunner:assertEquals(shown_list.opts.current, false, "not in use: not marked, so a tap takes it again")
+            TestRunner:assertEquals(shown_list.opts.first[1].model, "gpt-big", "it leads the list")
+            TestRunner:assertEquals(shown_list.opts.start.provider, "openai", "More models… starts there")
+            shown_list.opts.pick("anthropic", "claude-other")
+            items[3].callback()
+            TestRunner:assertEquals(shown_list.opts.current.model, "claude-other", "in use: the row marked")
+            TestRunner:assertEquals(texts():match("%[x%] (.+)$"), "Another model (claude-other)",
+                "a model of the chat provider by its id alone")
+            -- the picture popup's wording of the same list: who writes, the model by its id alone
+            local function written()
+                local out = {}
+                for _i, it in ipairs(ImageOptions.writerModelItems(plugin, nil, { written = true })) do
+                    out[#out + 1] = (it.checked_func() and "[x] " or "[ ] ") .. it.text_func()
+                end
+                return table.concat(out, " | ")
+            end
+            features.image_gen_writer_pick = { provider = "openai", model = "gpt-big" }
+            TestRunner:assertEquals(written(), "[ ] Written by AI: chat model (claude-big)"
+                .. " | [ ] Written by AI: fast model (claude-fast) | [x] Written by AI: another model (gpt-big)",
+                "no provider's name: a row longer than the popup is wide is drawn smaller")
+            -- a provider with no fast model known: said in Settings, no row in the popup unless it is the one in use
+            features.provider = "ollama"
+            TestRunner:assertEquals(items[2].text_func(), "Fast model (none known, so the chat model)")
+            TestRunner:assertEquals(written(), "[ ] Written by AI: chat model (claude-big) | [x] Written by AI: another model (gpt-big)")
+            features.image_gen_writer_model = "fast"
+            TestRunner:assertEquals(written(), "[ ] Written by AI: chat model (claude-big)"
+                .. " | [x] Written by AI: fast model (none known) | [ ] Written by AI: another model (gpt-big)")
+            features.provider, features.image_gen_writer_model = "anthropic", "pick"
+            features.image_gen_writer_pick = { provider = "anthropic", model = "claude-other" }
+            -- the Settings row: its label, and the same list when it opens
+            local SettingsSchema = require("koassistant.ui.settings_schema")
+            local SettingsManager = require("koassistant.ui.settings_manager")
+            local item = SettingsSchema:getItemById("image_gen_writer_model")
+            local row = SettingsManager:createMenuItem(plugin, item, SettingsSchema)
+            TestRunner:assertEquals(row.text_func(), "Prompt writer: claude-other")
+            TestRunner:assertEquals(#row.sub_item_table_func(), 3, "the row opens the same three choices")
+            TestRunner:assertEquals(item.default, "chat")
+            features.image_gen_writer = false
+            TestRunner:assertEquals(row.enabled_func(), false, "grayed while no prompt is written")
+            features.image_gen_writer = nil
+            -- a stored value nobody knows, or a pick with nothing stored, reads as the chat model
+            TestRunner:assertEquals(PromptWriter.writerMode({ image_gen_writer_model = "pick" }), "chat")
+            TestRunner:assertEquals(PromptWriter.writerMode({ image_gen_writer_model = "pick",
+                image_gen_writer_pick = { provider = "openai", model = "" } }), "chat")
+            TestRunner:assertEquals(PromptWriter.writerMode({ image_gen_writer_model = "turbo" }), "chat")
+        end)
+        ModelLists.resolveTierTarget = real_tier
+        package.loaded["koassistant.ui.model_switch"] = real_switch
+        if not ok then error(err, 0) end
+    end)
+    TestRunner:test("a model of its own writes the prompt, and the question names its provider (B850)", function()
+        withApikeys({ openai = "sk-real-key" }, function()
+            local picked = { image_gen_writer_model = "pick", image_gen_writer_pick = { provider = "gemini", model = "gemini-big" } }
+            withRun("A girl on black rocks.", function(cap)
+                ImageGenerator._askAndRun("openai", "Mara ran to the rocks.", config(picked), mockSettings({}), nil, {})
+                TestRunner:assertEquals(cap.writer.cfg.provider, "gemini", "the picked model's provider, not the chat provider")
+                TestRunner:assertEquals(cap.writer.cfg.model, "gemini-big")
+                TestRunner:assertEquals(cap.image.provider, "openai", "the image provider still draws")
+                TestRunner:assert(cap.image.prompt:find("A girl on black rocks.", 1, true), cap.image.prompt)
+            end)
+            withRun("A scene.", function(cap)
+                local f = { nearby_text_sharing = "ask" }
+                for k, v in pairs(picked) do f[k] = v end
+                ImageGenerator._askAndRun("openai", "Mara ran.", config(f), mockSettings({}), nil,
+                    { window = { prev = "The storm broke.", next = " Waves rose." } })
+                TestRunner:assertEquals(cap.writer, nil, "nothing sent before the answer")
+                local q = cap.shown[1]
+                TestRunner:assert(q and q.title:find("Generate Image will send to Gemini, to write the prompt, and to OpenAI, to draw it:", 1, true),
+                    q and q.title)
+            end)
+            -- the same provider writes and draws: one recipient
+            withRun("A scene.", function(cap)
+                local f = { nearby_text_sharing = "ask", image_gen_writer_model = "pick",
+                    image_gen_writer_pick = { provider = "openai", model = "gpt-big" } }
+                ImageGenerator._askAndRun("openai", "Mara ran.", config(f), mockSettings({}), nil,
+                    { window = { prev = "The storm broke.", next = " Waves rose." } })
+                local q = cap.shown[1]
+                TestRunner:assert(q and q.title:find("will send to OpenAI, to write the prompt and to draw it:", 1, true),
+                    q and q.title)
+            end)
+        end)
+    end)
+
     TestRunner:test("providerFirst: the question before the popup only when the chat provider cannot draw", function()
         local saved_ask = ImageGenerator.askProvider
         local asked, picked_cb
@@ -1715,6 +1933,2449 @@ local function runAll()
         end)
         ImageGenerator.askProvider = saved_ask
         if not ok then error(err, 0) end
+    end)
+
+    -- The run with the transport answered here (B844, B845): writer(n) is the
+    -- prompt writer's n-th answer (false = it fails), respond(n, url, request)
+    -- the n-th HTTP answer (status, body). The fork and the pipe run at once;
+    -- cap.step() hands the pending answer to the run, cap.tap(text) taps a
+    -- button of the window shown last.
+    local function withTransport(spec, fn)
+        local UIManager = require("ui/uimanager")
+        local ffiutil = require("ffi/util")
+        local ffi = require("ffi")
+        local saved = {
+            gq = package.loaded["koassistant.request.gpt_query"],
+            sh = package.loaded["koassistant.request.stream_handler"],
+            time = package.loaded["ui/time"],
+            show = UIManager.show, close = UIManager.close, unschedule = UIManager.unschedule,
+            schedule = UIManager.scheduleIn, repaint = UIManager.forceRePaint,
+            run = ffiutil.runInSubProcess, read = ffi.C.read, ffi_string = ffi.string,
+            fetch = BaseHandler.fetchInSubprocess, write = BaseHandler.writeAllToFD,
+            save = ImageGenerator.saveImage,
+        }
+        local cap = { shown = {}, requests = {}, writers = {}, windows = 0, network_checks = 0 }
+        saved.network = package.loaded["ui/network/manager"]
+        -- connected unless the test says otherwise (spec.offline: the reader declines Wi-Fi)
+        package.loaded["ui/network/manager"] = {
+            runWhenConnected = function(_self, run)
+                cap.network_checks = cap.network_checks + 1
+                if not spec.offline then run() end
+            end,
+        }
+        UIManager.unschedule = function() end
+        UIManager.close = function() end
+        UIManager.forceRePaint = function() end
+        package.loaded["koassistant.request.gpt_query"] = {
+            query = function(messages, cfg, cb)
+                cap.writers[#cap.writers + 1] = { messages = messages, cfg = cfg }
+                local answer = spec.writer and spec.writer(#cap.writers)
+                if answer == false then cb(false, nil, "HTTP 500: upstream down") else cb(true, answer or "A scene.") end
+            end,
+        }
+        package.loaded["koassistant.request.stream_handler"] = {
+            showToolStatusDialog = function()
+                cap.windows = cap.windows + 1
+                return { setText = function(t) cap.status_text = t end, close = function() end }
+            end,
+            createWaitingAnimation = function()
+                return { getNextFrame = function() return "." end, reset = function() end }
+            end,
+        }
+        package.loaded["ui/time"] = { now = function() return 0 end, to_ms = function(t) return t * 1000 end }
+        UIManager.show = function(_self, w) cap.shown[#cap.shown + 1] = w end
+        local pipe, poll
+        BaseHandler.fetchInSubprocess = function(url, request)
+            cap.requests[#cap.requests + 1] = { url = url, method = request.method, headers = request.headers,
+                body = request.body, redirect = request.redirect }
+            return spec.respond(#cap.requests, url, request)
+        end
+        BaseHandler.writeAllToFD = function(_fd, data) pipe = data end
+        ffiutil.runInSubProcess = function(child)
+            child(1, 2)
+            return 1, 3
+        end
+        ffi.C.read = function(_fd, buf)
+            buf.data, pipe = pipe, nil
+            return buf.data and #buf.data or 0
+        end
+        ffi.string = function(buf) return buf.data end
+        UIManager.scheduleIn = function(_self, delay, task)
+            if delay == 0.15 then poll = task end
+        end
+        ImageGenerator.saveImage = function(bytes, _description, _book_info, prompt, provenance, meta)
+            cap.saved = { bytes = bytes, prompt = prompt, provenance = provenance, meta = meta }
+            return "/tmp/koreader/picture.jpg"
+        end
+        function cap.step()
+            local task = poll
+            poll = nil
+            assert(task, "no answer is pending")
+            task()
+        end
+        function cap.pending() return poll ~= nil end
+        function cap.texts()
+            local out = {}
+            local w = cap.shown[#cap.shown]
+            for _i, row in ipairs(w and w.buttons or {}) do
+                for _j, b in ipairs(row) do out[#out + 1] = b.text end
+            end
+            return out
+        end
+        function cap.tap(text)
+            local w = cap.shown[#cap.shown]
+            for _i, row in ipairs(w and w.buttons or {}) do
+                for _j, b in ipairs(row) do
+                    if b.text == text then return b.callback() end
+                end
+            end
+            error("no button " .. text .. " among: " .. table.concat(cap.texts(), " | "), 2)
+        end
+        function cap.body(n)
+            return require("json").decode(cap.requests[n].body)
+        end
+        local ok, err = pcall(fn, cap)
+        package.loaded["koassistant.request.gpt_query"] = saved.gq
+        package.loaded["koassistant.request.stream_handler"] = saved.sh
+        package.loaded["ui/time"] = saved.time
+        package.loaded["ui/network/manager"] = saved.network
+        UIManager.show, UIManager.close, UIManager.unschedule = saved.show, saved.close, saved.unschedule
+        UIManager.scheduleIn, UIManager.forceRePaint = saved.schedule, saved.repaint
+        ffiutil.runInSubProcess, ffi.C.read, ffi.string = saved.run, saved.read, saved.ffi_string
+        BaseHandler.fetchInSubprocess, BaseHandler.writeAllToFD = saved.fetch, saved.write
+        ImageGenerator.saveImage = saved.save
+        if not ok then error(err, 0) end
+    end
+    local PICTURE = '{"data":[{"b64_json":"PICTURE"}]}'
+    local PromptWriterB = require("koassistant.images.prompt_writer")
+
+    print("  [A refused picture: a plainer description (B844)]")
+    -- OpenAI's own refusal of a finished picture, as a provider and a gateway pass it on
+    local MODERATION = '{"error":{"message":"Your request was rejected by the safety system.","type":"image_generation_user_error","param":null,"code":"moderation_blocked","moderation_details":{"moderation_stage":"output","categories":["other"]}}}'
+    local MODERATION_INPUT = MODERATION:gsub('"moderation_stage":"output"', '"moderation_stage":"input"')
+    TestRunner:test("safetyRefusal: the safety check's refusals, however worded, what was refused, and nothing else", function()
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(400, MODERATION), "picture", "OpenAI's code, the picture it made")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(400, MODERATION_INPUT), "prompt", "the prompt itself, where it says so")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(400,
+            '{"error":{"code":"content_policy_violation","message":"This request has been blocked."}}'), "picture",
+            "the older code: it does not say what, so a plainer description may be tried")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(400,
+            '{"error":{"type":"content_filter","message":"blocked"}}'), "picture", "a code in the type field")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(400,
+            '{"code":"400","error":"Generated image rejected by content moderation."}'), "picture", "an error that is a sentence")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(422, '{"detail":"Rejected by the content policy."}'), "picture",
+            "a FastAPI server's detail")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(400,
+            '[{"error":{"code":400,"message":"Blocked by the safety system.","status":"INVALID_ARGUMENT"}}]'), "picture",
+            "Google's one-element list")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(400,
+            '{"error":{"message":"Unknown parameter: \'output_format\'.","param":"output_format","code":"unknown_parameter"}}'),
+            nil, "a wrong request")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(401, MODERATION), nil, "a key's refusal is never the picture's")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(429,
+            '{"error":{"message":"Rate limit reached for moderation."}}'), nil, "nor is a rate limit")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(500, "<html>moderation</html>"), nil, "a body that is no JSON")
+        TestRunner:assertEquals(ImageGenerator.safetyRefusal(400, nil), nil)
+    end)
+    TestRunner:test("errorMessage marks a refusal, and reads a FastAPI server's sentence", function()
+        local message, refused = ImageGenerator.errorMessage(400, MODERATION)
+        TestRunner:assert(message:find("OpenAI's moderation refused the picture it made.", 1, true), message)
+        TestRunner:assertEquals(refused, true)
+        message, refused = ImageGenerator.errorMessage(400, '{"error":{"message":"model is required"}}')
+        TestRunner:assertEquals(message, "HTTP 400: model is required")
+        TestRunner:assertEquals(refused, false)
+        message, refused = ImageGenerator.errorMessage(404, '{"detail":"Not Found"}')
+        TestRunner:assertEquals(message, "HTTP 404: Not Found", "the detail, not the JSON")
+        TestRunner:assertEquals(refused, false)
+        message, refused = ImageGenerator.errorMessage(400, MODERATION_INPUT)
+        TestRunner:assert(message:find("OpenAI's moderation refused the prompt", 1, true), message)
+        TestRunner:assertEquals(refused, false, "a refused prompt is no refused picture: the passage's own words")
+    end)
+    TestRunner:test("parseResponse marks Gemini's safety reasons and a refusal inside a 200", function()
+        local _r, message, refused = ImageGenerator.parseResponse("gemini",
+            '{"candidates":[{"finishReason":"IMAGE_SAFETY","content":{"parts":[]}}]}')
+        TestRunner:assert(message:find("Google's safety filter refused the picture (IMAGE_SAFETY).", 1, true), message)
+        TestRunner:assertEquals(refused, true)
+        _r, message, refused = ImageGenerator.parseResponse("gemini",
+            '{"candidates":[{"finishReason":"IMAGE_RECITATION","content":{"parts":[]}}]}')
+        TestRunner:assertEquals(refused, true, "too close to a known work: " .. tostring(message))
+        _r, message, refused = ImageGenerator.parseResponse("gemini", '{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}')
+        TestRunner:assert(message:find("Gemini refused the prompt (PROHIBITED_CONTENT).", 1, true), message)
+        TestRunner:assertEquals(refused, nil, "a prompt blocked outright is not a refused picture")
+        _r, _r, refused = ImageGenerator.parseResponse("gemini",
+            '{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Here you go."}]}}]}')
+        TestRunner:assertEquals(refused, nil, "an answer without a picture is no refusal")
+        _r, _r, refused = ImageGenerator.parseResponse("openai", MODERATION)
+        TestRunner:assertEquals(refused, true, "a gateway that answers 200 with the refusal")
+        _r, _r, refused = ImageGenerator.parseResponse("openai", '{"error":"Unexpected endpoint or method."}')
+        TestRunner:assertEquals(refused, nil)
+    end)
+    TestRunner:test("a refused picture offers a plainer description: the writer writes again, the picture is drawn", function()
+        withApikeys({ openai = "sk-real-key" }, function()
+            withTransport({
+                writer = function(n)
+                    return n == 1 and "A white-haired swordsman with a wolf medallion and two swords leans on a rail."
+                        or "A white-haired man with one plain sword leans on a rail."
+                end,
+                respond = function(n) if n == 1 then return 400, MODERATION end return 200, PICTURE end,
+            }, function(cap)
+                ImageGenerator._askAndRun("openai", "He leaned over the rail.", config(), mockSettings({}), nil, {})
+                TestRunner:assertEquals(#cap.requests, 1, "one image request so far")
+                cap.step()
+                local notice = cap.shown[#cap.shown]
+                TestRunner:assert(notice.title:find("OpenAI's moderation refused the picture it made.", 1, true), notice.title)
+                TestRunner:assert(notice.title:find("looks like a well-known character from a film or a game", 1, true),
+                    notice.title)
+                TestRunner:assertEquals(table.concat(cap.texts(), " | "), "Try a plainer description | Close")
+                TestRunner:assertEquals(#cap.writers, 1, "nothing more is asked before the tap")
+                TestRunner:assertEquals(cap.saved, nil)
+
+                cap.tap("Try a plainer description")
+                TestRunner:assertEquals(#cap.writers, 2, "the writer is asked once more")
+                local again = cap.writers[2]
+                TestRunner:assertEquals(again.cfg.system.text, PromptWriterB.plainerSystemText())
+                TestRunner:assertEquals(again.cfg.provider, "anthropic", "the writer that wrote the first prompt")
+                TestRunner:assertEquals(again.messages[#again.messages].content,
+                    "A white-haired swordsman with a wolf medallion and two swords leans on a rail.",
+                    "the refused prompt, without its no-text line")
+                TestRunner:assertEquals(cap.windows, 2, "a new progress window for the second try")
+                TestRunner:assertEquals(#cap.requests, 2, "the picture is asked for again")
+                TestRunner:assertEquals(cap.body(2).prompt, "A white-haired man with one plain sword leans on a rail. "
+                    .. PromptWriterB.NO_TEXT)
+                cap.step()
+                TestRunner:assert(cap.saved, "the second picture is saved")
+                TestRunner:assertEquals(cap.saved.bytes, "PICTURE")
+                TestRunner:assertEquals(cap.saved.meta.written, true)
+                TestRunner:assert(cap.saved.provenance:find("Prompt written by", 1, true), cap.saved.provenance)
+                TestRunner:assert(cap.saved.provenance:find(
+                    "Written again in plainer words by", 1, true)
+                    and cap.saved.provenance:find("after the image provider refused the picture.", 1, true),
+                    cap.saved.provenance)
+            end)
+        end)
+    end)
+    TestRunner:test("one offer a run: a second refusal is a plain notice, and so is a rewrite that fails", function()
+        withApikeys({ openai = "sk-real-key" }, function()
+            withTransport({ respond = function() return 400, MODERATION end }, function(cap)
+                ImageGenerator._askAndRun("openai", "He leaned over the rail.", config(), mockSettings({}), nil, {})
+                cap.step()
+                cap.tap("Try a plainer description")
+                cap.step()
+                local last = cap.shown[#cap.shown]
+                TestRunner:assertEquals(last.buttons, nil, "no second offer")
+                TestRunner:assert(last.text:find("OpenAI's moderation refused the picture it made.", 1, true), last.text)
+                TestRunner:assertEquals(#cap.writers, 2)
+                TestRunner:assertEquals(#cap.requests, 2)
+            end)
+            withTransport({
+                writer = function(n) if n == 2 then return false end return "A scene." end,
+                respond = function() return 400, MODERATION end,
+            }, function(cap)
+                ImageGenerator._askAndRun("openai", "He leaned over the rail.", config(), mockSettings({}), nil, {})
+                cap.step()
+                cap.tap("Try a plainer description")
+                local last = cap.shown[#cap.shown]
+                TestRunner:assert(last.text:find("The prompt writer failed (HTTP 500: upstream down), so the picture was not tried again.",
+                    1, true), last.text)
+                TestRunner:assertEquals(#cap.requests, 1, "no second picture without a new prompt")
+            end)
+        end)
+    end)
+    TestRunner:test("Google's refusal offers it too; no plainer description where no writer wrote the prompt, no offer for another failure", function()
+        withApikeys({ gemini = "gm-real-key", openai = "sk-real-key" }, function()
+            withTransport({ respond = function(n)
+                if n == 1 then return 200, '{"candidates":[{"finishReason":"IMAGE_SAFETY","content":{"parts":[]}}]}' end
+                return 200, '{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/jpeg","data":"PICTURE"}}]}}]}'
+            end }, function(cap)
+                ImageGenerator._askAndRun("gemini", "He leaned over the rail.", config(), mockSettings({}), nil, {})
+                cap.step()
+                TestRunner:assert(cap.shown[#cap.shown].title:find("Google's safety filter refused the picture (IMAGE_SAFETY).",
+                    1, true), "Google's own sentence")
+                TestRunner:assertEquals(table.concat(cap.texts(), " | "),
+                    "Try a plainer description | Try with OpenAI | Close", "and the other provider with a key (B880)")
+                cap.tap("Try a plainer description")
+                cap.step()
+                TestRunner:assertEquals(cap.saved and cap.saved.bytes, "PICTURE")
+            end)
+            -- the writer off: the passage went as it is, there is no writer to
+            -- ask; the other provider with a key is still offered (B880)
+            withTransport({ respond = function() return 400, MODERATION end }, function(cap)
+                ImageGenerator._askAndRun("openai", "He leaned over the rail.", config({ image_gen_writer = false }),
+                    mockSettings({}), nil, {})
+                cap.step()
+                TestRunner:assertEquals(table.concat(cap.texts(), " | "), "Try with Gemini | Close",
+                    "writer off: no plainer description")
+                TestRunner:assert(cap.shown[#cap.shown].title:find("Another provider may draw the same prompt.", 1, true),
+                    cap.shown[#cap.shown].title)
+                TestRunner:assertEquals(#cap.writers, 0)
+            end)
+            -- the writer failed: the framed passage was drawn
+            withTransport({ writer = function() return false end, respond = function() return 400, MODERATION end },
+                function(cap)
+                    ImageGenerator._askAndRun("openai", "He leaned over the rail.", config(), mockSettings({}), nil, {})
+                    cap.step()
+                    TestRunner:assertEquals(table.concat(cap.texts(), " | "), "Try with Gemini | Close",
+                        "a failed writer: no plainer description")
+                end)
+            -- another failure is no refusal
+            withTransport({ respond = function() return 500, '{"error":{"message":"upstream down"}}' end }, function(cap)
+                ImageGenerator._askAndRun("openai", "He leaned over the rail.", config(), mockSettings({}), nil, {})
+                cap.step()
+                local last = cap.shown[#cap.shown]
+                TestRunner:assertEquals(last.buttons, nil, "a server's fault: a notice")
+                TestRunner:assertEquals(last.text, "Image generation failed:\n\nHTTP 500: upstream down")
+            end)
+        end)
+    end)
+    TestRunner:test("a refused PROMPT is a plain notice: a plainer person does not change what a passage says", function()
+        withApikeys({ openai = "sk-real-key" }, function()
+            withTransport({ respond = function() return 400, MODERATION_INPUT end }, function(cap)
+                ImageGenerator._askAndRun("openai", "He leaned over the rail.", config(), mockSettings({}), nil, {})
+                cap.step()
+                local last = cap.shown[#cap.shown]
+                TestRunner:assertEquals(last.buttons, nil, "no offer")
+                TestRunner:assert(last.text:find("OpenAI's moderation refused the prompt", 1, true), last.text)
+            end)
+        end)
+    end)
+    TestRunner:test("the second try asks for the network first, and starts nothing without it", function()
+        withApikeys({ openai = "sk-real-key" }, function()
+            -- the notice stood a while and Wi-Fi went off: the reader declines to turn it on
+            withTransport({ offline = true, respond = function() return 400, MODERATION end }, function(cap)
+                ImageGenerator._askAndRun("openai", "He leaned over the rail.", config(), mockSettings({}), nil, {})
+                cap.step()
+                cap.tap("Try a plainer description")
+                TestRunner:assertEquals(cap.network_checks, 1, "the network is asked for")
+                TestRunner:assertEquals(#cap.writers, 1, "the writer is not asked without it")
+                TestRunner:assertEquals(#cap.requests, 1)
+                TestRunner:assertEquals(cap.windows, 1, "and no progress window is left waiting")
+            end)
+            withTransport({ respond = function(n) if n == 1 then return 400, MODERATION end return 200, PICTURE end },
+                function(cap)
+                    ImageGenerator._askAndRun("openai", "He leaned over the rail.", config(), mockSettings({}), nil, {})
+                    cap.step()
+                    local notice = cap.shown[#cap.shown]
+                    cap.tap("Try a plainer description")
+                    TestRunner:assertEquals(cap.network_checks, 1)
+                    TestRunner:assertEquals(#cap.writers, 2)
+                    -- a second tap on the same button (a slow screen) starts nothing more
+                    notice.buttons[1][1].callback()
+                    TestRunner:assertEquals(#cap.writers, 2, "one second try")
+                    TestRunner:assertEquals(cap.windows, 2)
+                end)
+        end)
+    end)
+    TestRunner:test("a recorded prompt drawn again is never rewritten", function()
+        withApikeys({ openai = "sk-real-key" }, function()
+            withImageIndex(function()
+                withTransport({ respond = function() return 400, MODERATION end }, function(cap)
+                    ImageGenerator._regenerateImpl({ name = "a.jpg", prompt = "A swordsman at a rail.",
+                        entry = { prompt = "A swordsman at a rail.", provenance = "Prompt written by m from: the passage.",
+                            written = true, kinds = {} } }, config({ image_gen_provider = "openai" }), mockSettings({}))
+                    TestRunner:assertEquals(#cap.requests, 1, "drawn as recorded")
+                    cap.step()
+                    TestRunner:assertEquals(cap.shown[#cap.shown].buttons, nil)
+                    TestRunner:assertEquals(#cap.writers, 0)
+                end)
+            end)
+        end)
+    end)
+
+    print("  [A refused picture: the same prompt to another provider (B880)]")
+    local GEMINI_PICTURE = '{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/jpeg","data":"PICTURE"}}]}}]}'
+    local GEMINI_REFUSAL = '{"candidates":[{"finishReason":"IMAGE_SAFETY","content":{"parts":[]}}]}'
+    TestRunner:test("otherImageProviders: the image providers with a key, in the settings' order, minus those tried", function()
+        withApikeys({ openai = "sk-real-key", gemini = "gm-real-key", replicate = "rp-real-key", anthropic = "an-real-key" },
+            function()
+                local s = mockSettings({})
+                TestRunner:assertEquals(table.concat(ImageGenerator.otherImageProviders({}, s), ","), "openai,gemini,replicate",
+                    "a chat provider's key is none of them")
+                TestRunner:assertEquals(table.concat(ImageGenerator.otherImageProviders({ openai = true }, s), ","),
+                    "gemini,replicate")
+                TestRunner:assertEquals(#ImageGenerator.otherImageProviders({ openai = true, gemini = true, replicate = true }, s), 0)
+            end)
+    end)
+    TestRunner:test("a refused picture offers each other image provider with a key: the same prompt, drawn there", function()
+        withApikeys({ openai = "sk-real-key", xai = "xa-real-key", gemini = "gm-real-key" }, function()
+            withTransport({
+                writer = function() return "A white-haired swordsman leans on a rail." end,
+                respond = function(n) if n == 1 then return 400, MODERATION end return 200, GEMINI_PICTURE end,
+            }, function(cap)
+                local features = {}
+                ImageGenerator._askAndRun("openai", "He leaned over the rail.", config(features), mockSettings(features), nil, {})
+                cap.step()
+                local notice = cap.shown[#cap.shown]
+                TestRunner:assert(notice.title:find("OpenAI's moderation refused the picture it made.", 1, true), notice.title)
+                TestRunner:assert(notice.title:find("Its prompt can be written again more plainly, or sent as it is to another provider.",
+                    1, true), notice.title)
+                TestRunner:assertEquals(table.concat(cap.texts(), " | "),
+                    "Try a plainer description | Try with xAI (Grok) | Try with Gemini | Close")
+                TestRunner:assertEquals(#notice.buttons, 3, "the other providers two to a row")
+                TestRunner:assertEquals(#notice.buttons[2], 2)
+                local gemini_row = notice.buttons[2][2]
+                TestRunner:assertEquals(#cap.requests, 1, "nothing more is sent before a tap")
+
+                cap.tap("Try with Gemini")
+                TestRunner:assertEquals(cap.network_checks, 1, "the network first")
+                TestRunner:assertEquals(#cap.writers, 1, "the prompt is not written again")
+                TestRunner:assertEquals(#cap.requests, 2)
+                TestRunner:assert(cap.requests[2].url:find("generativelanguage.googleapis.com", 1, true), cap.requests[2].url)
+                TestRunner:assertEquals(cap.body(2).contents[1].parts[1].text, cap.body(1).prompt, "the same prompt")
+                TestRunner:assertEquals(cap.windows, 2, "a new progress window")
+                -- a second tap on the same button (a slow screen) sends nothing more
+                gemini_row.callback()
+                TestRunner:assertEquals(#cap.requests, 2, "one try with Gemini")
+                cap.step()
+                TestRunner:assertEquals(cap.saved and cap.saved.bytes, "PICTURE")
+                TestRunner:assertEquals(cap.saved.meta.provider, "gemini")
+                TestRunner:assertEquals(cap.saved.meta.written, true, "still the writer's prompt")
+                TestRunner:assert(cap.saved.provenance:find("Prompt written by", 1, true), cap.saved.provenance)
+                TestRunner:assert(cap.saved.provenance:find("\nSent to Gemini after OpenAI refused the picture.", 1, true),
+                    cap.saved.provenance)
+                TestRunner:assertEquals(features.image_gen_provider, nil, "nothing is saved as Provider")
+            end)
+        end)
+    end)
+    TestRunner:test("another refusal offers the providers not yet asked; with nobody left, a notice", function()
+        withApikeys({ openai = "sk-real-key", xai = "xa-real-key", gemini = "gm-real-key" }, function()
+            withTransport({ respond = function(n)
+                if n == 1 then return 400, MODERATION end
+                if n == 2 then return 200, GEMINI_REFUSAL end
+                return 200, PICTURE
+            end }, function(cap)
+                ImageGenerator._askAndRun("openai", "He leaned over the rail.", config({ image_gen_writer = false }),
+                    mockSettings({}), nil, {})
+                cap.step()
+                TestRunner:assertEquals(table.concat(cap.texts(), " | "), "Try with xAI (Grok) | Try with Gemini | Close")
+                cap.tap("Try with Gemini")
+                cap.step()
+                TestRunner:assert(cap.shown[#cap.shown].title:find("Google's safety filter refused the picture (IMAGE_SAFETY).",
+                    1, true), cap.shown[#cap.shown].title)
+                TestRunner:assertEquals(table.concat(cap.texts(), " | "), "Try with xAI (Grok) | Close",
+                    "OpenAI and Gemini were asked")
+                cap.tap("Try with xAI (Grok)")
+                TestRunner:assert(cap.requests[3].url:find("api.x.ai", 1, true), cap.requests[3].url)
+                TestRunner:assertEquals(cap.body(3).prompt, cap.body(1).prompt, "the same prompt")
+                cap.step()
+                TestRunner:assertEquals(cap.saved and cap.saved.meta.provider, "xai")
+                TestRunner:assertEquals(cap.saved.provenance,
+                    "Sent to Gemini after OpenAI refused the picture.\nSent to xAI (Grok) after Gemini refused the picture.")
+            end)
+            -- xAI refuses too: everybody with a key was asked
+            withTransport({ respond = function(n) if n == 2 then return 200, GEMINI_REFUSAL end return 400, MODERATION end },
+                function(cap)
+                    ImageGenerator._askAndRun("openai", "He leaned over the rail.", config({ image_gen_writer = false }),
+                        mockSettings({}), nil, {})
+                    cap.step()
+                    cap.tap("Try with Gemini")
+                    cap.step()
+                    cap.tap("Try with xAI (Grok)")
+                    cap.step()
+                    local last = cap.shown[#cap.shown]
+                    TestRunner:assertEquals(last.buttons, nil, "everybody was asked: a notice")
+                    TestRunner:assert(last.text:find("refused the picture", 1, true), last.text)
+                    TestRunner:assertEquals(#cap.requests, 3)
+                end)
+        end)
+    end)
+    TestRunner:test("what the prompt carries is asked for the new provider; the run's Allow once does not reach it", function()
+        withApikeys({ openai = "sk-real-key", gemini = "gm-real-key" }, function()
+            withTransport({ respond = function(n) if n == 1 then return 400, MODERATION end return 200, GEMINI_PICTURE end },
+                function(cap)
+                    ImageGenerator._askAndRun("openai", "Mara ran.", config({ nearby_text_sharing = "ask" }),
+                        mockSettings({}), nil, { window = { prev = "The storm broke.", next = " Waves rose." } })
+                    cap.tap("Allow once")
+                    cap.step()
+                    cap.tap("Try with Gemini")
+                    TestRunner:assertEquals(#cap.requests, 1, "nothing goes to Gemini before its own question")
+                    local q = cap.shown[#cap.shown]
+                    TestRunner:assert(q.title:find("Generate Image will send to Gemini:", 1, true), q.title)
+                    TestRunner:assert(q.title:find("the text around the passage, in this picture's prompt", 1, true), q.title)
+                    for _idx, row in ipairs(q.buttons) do
+                        for _j, b in ipairs(row) do
+                            TestRunner:assert(b.text ~= "Continue without", "the prompt cannot go without what is in it")
+                        end
+                    end
+                    cap.tap("Allow once")
+                    TestRunner:assertEquals(#cap.requests, 2, "then the picture")
+                    cap.step()
+                    TestRunner:assertEquals(cap.saved and cap.saved.meta.provider, "gemini")
+                end)
+            withTransport({ respond = function() return 400, MODERATION end }, function(cap)
+                ImageGenerator._askAndRun("openai", "Mara ran.", config({ nearby_text_sharing = "ask" }),
+                    mockSettings({}), nil, { window = { prev = "The storm broke.", next = " Waves rose." } })
+                cap.tap("Allow once")
+                cap.step()
+                cap.tap("Try with Gemini")
+                cap.tap("Cancel")
+                TestRunner:assertEquals(#cap.requests, 1, "Cancel: nothing is sent")
+            end)
+        end)
+    end)
+    TestRunner:test("the try asks for the network first, and starts nothing without it", function()
+        withApikeys({ openai = "sk-real-key", gemini = "gm-real-key" }, function()
+            withTransport({ offline = true, respond = function() return 400, MODERATION end }, function(cap)
+                ImageGenerator._askAndRun("openai", "He leaned over the rail.", config({ image_gen_writer = false }),
+                    mockSettings({}), nil, {})
+                cap.step()
+                cap.tap("Try with Gemini")
+                TestRunner:assertEquals(cap.network_checks, 1)
+                TestRunner:assertEquals(#cap.requests, 1)
+                TestRunner:assertEquals(cap.windows, 1, "no progress window is left waiting")
+            end)
+        end)
+    end)
+    TestRunner:test("a recorded prompt refused again can go to another provider too, never rewritten", function()
+        withApikeys({ openai = "sk-real-key", gemini = "gm-real-key" }, function()
+            withImageIndex(function()
+                withTransport({ respond = function(n) if n == 1 then return 400, MODERATION end return 200, GEMINI_PICTURE end },
+                    function(cap)
+                        ImageGenerator._regenerateImpl({ name = "a.jpg", prompt = "A swordsman at a rail.",
+                            entry = { prompt = "A swordsman at a rail.", provenance = "Prompt written by m from: the passage.",
+                                written = true, kinds = {} } }, config({ image_gen_provider = "openai" }), mockSettings({}))
+                        cap.step()
+                        TestRunner:assertEquals(table.concat(cap.texts(), " | "), "Try with Gemini | Close")
+                        cap.tap("Try with Gemini")
+                        TestRunner:assertEquals(#cap.writers, 0)
+                        TestRunner:assertEquals(cap.body(2).contents[1].parts[1].text, "A swordsman at a rail.")
+                        cap.step()
+                        TestRunner:assertEquals(cap.saved and cap.saved.meta.provider, "gemini")
+                        TestRunner:assert(cap.saved.provenance:find("Sent to Gemini after OpenAI refused the picture.", 1, true),
+                            cap.saved.provenance)
+                    end)
+            end)
+        end)
+    end)
+
+    print("  [A custom provider draws (B845, PR #130)]")
+    local function customFeatures(entry, more)
+        local f = { custom_providers = { entry } }
+        for k, v in pairs(more or {}) do f[k] = v end
+        return f
+    end
+    -- A plugin as the settings rows see it: the settings object the manager writes through
+    local function pluginWith(features)
+        local settings = { data = { features = features } }
+        function settings.readSetting(self_s, key) return self_s.data[key] end
+        function settings.saveSetting(self_s, key, value) self_s.data[key] = value end
+        function settings.flush() end
+        return { settings = settings, updateConfigFromSettings = function() end }
+    end
+    local LOCAL = { id = "custom_local", name = "My LocalAI", base_url = "http://192.168.1.10:8080/v1/chat/completions",
+        api_key_required = false }
+    local GATEWAY = { id = "custom_gw", name = "Gateway", base_url = "https://gw.example.com/v1/chat/completions",
+        api_key_required = true }
+    TestRunner:test("customEndpoint: the images route beside the chat route, or none", function()
+        local function route(url)
+            local e = ImageGenerator.customEndpoint("c", { custom_providers = { { id = "c", base_url = url } } })
+            return e and e.url or nil
+        end
+        TestRunner:assertEquals(route("http://localhost:1234/v1/chat/completions"), "http://localhost:1234/v1/images/generations")
+        TestRunner:assertEquals(route("  https://gw.example.com/v1/chat/completions/  "), "https://gw.example.com/v1/images/generations",
+            "spaces and a trailing slash")
+        TestRunner:assertEquals(route("https://gw.example.com/v1"), "https://gw.example.com/v1/images/generations")
+        TestRunner:assertEquals(route("https://gw.example.com/api/paas/v4/chat/completions"),
+            "https://gw.example.com/api/paas/v4/images/generations")
+        TestRunner:assertEquals(route("http://[::1]:8080/v1/chat/completions"), "http://[::1]:8080/v1/images/generations")
+        TestRunner:assertEquals(route("https://gw.example.com/openai/deployments/x/chat/completions?api-version=1"), nil,
+            "a query string")
+        TestRunner:assertEquals(route("http://localhost:11434/api/chat"), nil, "no OpenAI-style chat address")
+        TestRunner:assertEquals(route("https://user:pw@gw.example.com/v1/chat/completions"), nil, "a user part")
+        TestRunner:assertEquals(route("https://gw.example.com%2f.evil.example/v1/chat/completions"), nil, "an escape in the host")
+        TestRunner:assertEquals(route("ftp://gw.example.com/v1/chat/completions"), nil)
+        TestRunner:assertEquals(ImageGenerator.customEndpoint("openai", { custom_providers = { LOCAL } }), nil, "not a custom id")
+        TestRunner:assertEquals(ImageGenerator.customEndpoint("c", nil), nil)
+        TestRunner:assertEquals(route("http://local_ai:8080/v1/chat/completions"), "http://local_ai:8080/v1/images/generations",
+            "a container's service name")
+        TestRunner:assertEquals(route("https://gw.example.com:8443@evil.example.net/v1/chat/completions"), nil,
+            "a port that is a user part")
+        -- an entry of a hand-edited settings file can never stand in for one of the image providers, nor for no provider
+        local odd = { custom_providers = { { id = "xai", base_url = "https://gw.example.com/v1" }, { base_url = "https://gw.example.com/v1" } } }
+        TestRunner:assertEquals(ImageGenerator.customEndpoint("xai", odd), nil)
+        TestRunner:assertEquals(ImageGenerator.customEndpoint(nil, odd), nil)
+        TestRunner:assertEquals(#ImageGenerator.providerOptions({ custom_providers = { "text", { id = 5 }, {} } }), 6,
+            "entries that are no providers are skipped")
+        local e = ImageGenerator.customEndpoint("c", { custom_providers = { { id = "c", base_url = "HTTPS://GW.Example.com:443/v1" } } })
+        TestRunner:assertEquals(e, nil, "a scheme in capitals is not taken for http")
+        e = ImageGenerator.customEndpoint("c", { custom_providers = { { id = "c", base_url = "https://GW.Example.com:443/v1" } } })
+        TestRunner:assertEquals(e.origin_key, "https://gw.example.com", "origins compare without case or the scheme's own port")
+    end)
+    TestRunner:test("a custom provider draws only when it is picked as Provider", function()
+        withApikeys({}, function()
+            local settings = mockSettings({})
+            -- Follow main provider with a custom chat provider: as before
+            local follow = customFeatures(LOCAL)
+            local provider, reason = ImageGenerator.effectiveProvider(follow, LOCAL.id, settings)
+            TestRunner:assertEquals(provider, nil)
+            TestRunner:assertEquals(reason, "no_endpoint")
+            TestRunner:assertEquals(ImageGenerator.offered(follow, LOCAL.id, settings), false, "no button without an image key")
+            -- picked: a server that takes no key draws without one
+            local picked = customFeatures(LOCAL, { image_gen_provider = LOCAL.id })
+            TestRunner:assertEquals(ImageGenerator.effectiveProvider(picked, "anthropic", settings), LOCAL.id)
+            TestRunner:assertEquals(ImageGenerator.offered(picked, "anthropic", settings), true)
+            -- one that needs a key, without it and with it
+            local gw = customFeatures(GATEWAY, { image_gen_provider = GATEWAY.id })
+            provider, reason = ImageGenerator.effectiveProvider(gw, "anthropic", settings)
+            TestRunner:assertEquals(reason, "no_key")
+            TestRunner:assertEquals(ImageGenerator.offered(gw, "anthropic", settings), false)
+            TestRunner:assertEquals(ImageGenerator.effectiveProvider(gw, "anthropic",
+                mockSettings({ api_keys = { [GATEWAY.id] = "gw-real-key" } })), GATEWAY.id)
+            -- a pick that is gone, or whose address gives no images route
+            provider, reason = ImageGenerator.effectiveProvider({ image_gen_provider = "custom_gone" }, "anthropic", settings)
+            TestRunner:assertEquals(reason, "no_endpoint")
+        end)
+        withApikeys({ gemini = "gm-real-key" }, function()
+            local settings = mockSettings({})
+            local follow = customFeatures(LOCAL)
+            TestRunner:assertEquals(ImageGenerator.offered(follow, LOCAL.id, settings), true,
+                "an image key: the button, and the first tap asks, as for any chat provider that cannot draw")
+            TestRunner:assertEquals(ImageGenerator.effectiveProvider(follow, LOCAL.id, settings), nil)
+        end)
+    end)
+    TestRunner:test("askChoices: a custom chat server first, the keyed image providers, then the other custom servers", function()
+        local both = { custom_providers = { GATEWAY, LOCAL,
+            { id = "custom_ollama", name = "Ollama", base_url = "http://localhost:11434/api/chat" } } }
+        withApikeys({ gemini = "gm-real-key", openai = "sk-real-key" }, function()
+            local settings = mockSettings({})
+            TestRunner:assertEquals(table.concat(ImageGenerator.askChoices(both, LOCAL.id, settings), " "),
+                "custom_local openai gemini", "the chat server itself first; a server without its key is no choice")
+            TestRunner:assertEquals(table.concat(ImageGenerator.askChoices(both, "anthropic", settings), " "),
+                "openai gemini custom_local", "another chat provider: the image providers, then the reader's server")
+            TestRunner:assertEquals(table.concat(ImageGenerator.askChoices(both, "custom_ollama", settings), " "),
+                "openai gemini custom_local", "a chat server with no images address is never first")
+            local keyed = mockSettings({ api_keys = { [GATEWAY.id] = "gw-real-key" } })
+            TestRunner:assertEquals(table.concat(ImageGenerator.askChoices(both, GATEWAY.id, keyed), " "),
+                "custom_gw openai gemini custom_local", "with its key, a server that needs one")
+            TestRunner:assertEquals(table.concat(ImageGenerator.askChoices({}, "anthropic", settings), " "), "openai gemini")
+        end)
+        withApikeys({}, function()
+            TestRunner:assertEquals(#ImageGenerator.askChoices(both, LOCAL.id, mockSettings({})), 0,
+                "no image key: no question, as there is no button (a custom server is picked in the settings)")
+        end)
+    end)
+    TestRunner:test("the first tap with a custom chat server: it is offered, and not said to make no images", function()
+        withApikeys({ openai = "sk-real-key", gemini = "gm-real-key" }, function()
+            local stored = customFeatures(LOCAL)
+            local settings = {
+                readSetting = function(_self, key) return key == "features" and stored or nil end,
+                saveSetting = function(_self, key, val) if key == "features" then stored = val end end,
+                flush = function() end,
+            }
+            local UIManager = require("ui/uimanager")
+            local real_show, real_generate = UIManager.show, ImageGenerator.generate
+            local shown, reran = {}, nil
+            UIManager.show = function(_self, w) shown[#shown + 1] = w end
+            ImageGenerator.generate = function(word, config) reran = { word = word, config = config } end
+            local ok, err = pcall(function()
+                local config = { provider = LOCAL.id, features = customFeatures(LOCAL) }
+                ImageGenerator._generateImpl("a castle", config, settings, nil, {})
+                local dialog = shown[1]
+                TestRunner:assertEquals(dialog and dialog.title,
+                    "My LocalAI is not one of the image providers KOAssistant knows. Your answer is saved as the image "
+                    .. "provider (Settings → Advanced → Image Generation → Provider).\n\nMake images with:")
+                TestRunner:assertEquals(dialog.title:find("can't", 1, true), nil,
+                    "nobody knows of a custom server that it makes no images")
+                TestRunner:assertEquals(#dialog.buttons, 4, "the server, the two keyed providers, Cancel")
+                TestRunner:assertEquals(dialog.buttons[1][1].text, "My LocalAI", "by the name the reader gave it")
+                TestRunner:assertEquals(dialog.buttons[2][1].text, "OpenAI")
+                TestRunner:assertEquals(dialog.buttons[3][1].text, "Gemini")
+                dialog.buttons[4][1].callback()  -- Cancel
+                TestRunner:assertEquals(stored.image_gen_provider, nil, "Cancel saves nothing")
+                ImageGenerator._generateImpl("a castle", config, settings, nil, {})
+                shown[2].buttons[1][1].callback()  -- the server itself
+                TestRunner:assertEquals(stored.image_gen_provider, LOCAL.id, "saved as Provider: picked, so it draws")
+                TestRunner:assertEquals(config.features.image_gen_provider, LOCAL.id, "in effect now")
+                TestRunner:assertEquals(reran and reran.word, "a castle", "the run goes on")
+                TestRunner:assertEquals(ImageGenerator.effectiveProvider(config.features, LOCAL.id, settings), LOCAL.id)
+                -- a chat provider that is none of the reader's servers: the same text, the server offered last
+                shown = {}
+                ImageGenerator._generateImpl("a castle", { provider = "anthropic", features = customFeatures(LOCAL) },
+                    settings, nil, {})
+                TestRunner:assert(shown[1] and shown[1].title:find(
+                    "anthropic is not one of the image providers KOAssistant knows.", 1, true), shown[1] and shown[1].title)
+                TestRunner:assertEquals(shown[1].buttons[3][1].text, "My LocalAI")
+            end)
+            UIManager.show, ImageGenerator.generate = real_show, real_generate
+            if not ok then error(err, 0) end
+        end)
+    end)
+    TestRunner:test("providerOptions: the five, then the custom providers that have an images route", function()
+        local features = { custom_providers = { LOCAL, { id = "custom_ollama", name = "Ollama", base_url = "http://localhost:11434/api/chat" },
+            GATEWAY } }
+        local values, texts = {}, {}
+        for _i, o in ipairs(ImageGenerator.providerOptions(features)) do
+            values[#values + 1], texts[#texts + 1] = o.value, o.text
+        end
+        TestRunner:assertEquals(table.concat(values, " "), "auto openai xai gemini openrouter replicate custom_local custom_gw")
+        TestRunner:assertEquals(table.concat(texts, " | "),
+            "Follow main provider | OpenAI | xAI (Grok) | Gemini | OpenRouter | Replicate | My LocalAI | Gateway")
+        TestRunner:assertEquals(#ImageGenerator.providerOptions({}), 6)
+        TestRunner:assertEquals(ImageGenerator.providerOptionText(features, "custom_gw"), "Gateway")
+        TestRunner:assertEquals(ImageGenerator.providerOptionText(features, nil), "Follow main provider")
+        TestRunner:assertEquals(ImageGenerator.providerOptionText(features, "custom_gone"), "custom_gone", "a pick that is gone")
+        TestRunner:assertEquals(ImageGenerator.providerName("custom_gw", nil, features), "Gateway")
+        TestRunner:assertEquals(ImageGenerator.providerName("custom_gw"), "custom_gw", "without the settings, the id")
+    end)
+    TestRunner:test("the Provider row lists them when its list opens, and writes the pick", function()
+        local SettingsSchema = require("koassistant.ui.settings_schema")
+        local SettingsManager = require("koassistant.ui.settings_manager")
+        local features = customFeatures(GATEWAY)
+        local plugin = pluginWith(features)
+        -- main.lua's imageProviderItems is this one call (the settings walk taps the real row)
+        plugin.imageProviderItems = function(self_p, after)
+            return require("koassistant.images.image_options").providerItems(self_p, after)
+        end
+        local row = SettingsManager:createMenuItem(plugin, SettingsSchema:getItemById("image_gen_provider"), SettingsSchema)
+        TestRunner:assertEquals(row.sub_item_table, nil, "built when it opens")
+        local items = row.sub_item_table_func()
+        TestRunner:assertEquals(#items, 8, "Follow main provider, the five, the custom one, Another provider…")
+        TestRunner:assertEquals(items[7].text, "Gateway")
+        TestRunner:assertEquals(items[8].text_func(), "Another provider…")
+        TestRunner:assertEquals(items[1].checked_func(), true, "Follow main provider is the default")
+        items[7].callback()
+        TestRunner:assertEquals(features.image_gen_provider, "custom_gw")
+        TestRunner:assertEquals(items[7].checked_func(), true)
+        TestRunner:assertEquals(items[1].checked_func(), false)
+        TestRunner:assertEquals(row.text_func(), "Provider: Gateway")
+        -- the model row: hidden from a reader with no custom provider, grayed until one is picked
+        local model_item = SettingsSchema:getItemById("image_gen_model_custom")
+        TestRunner:assert(SettingsManager:createMenuItem(plugin, model_item, SettingsSchema), "shown")
+        features.image_gen_provider = "openai"
+        local model_row = SettingsManager:createMenuItem(plugin, model_item, SettingsSchema)
+        TestRunner:assertEquals(model_row.enabled_func(), false, "grayed while another provider draws")
+        features.image_gen_provider = "custom_gw"
+        TestRunner:assertEquals(model_row.enabled_func(), true)
+        TestRunner:assertEquals(model_row.text_func(), "Other provider model: Server default")
+        local or_row = SettingsManager:createMenuItem(plugin, SettingsSchema:getItemById("image_gen_model_openrouter"), SettingsSchema)
+        TestRunner:assertEquals(or_row.separator, nil, "the model rows end after the custom row")
+        local rep_item = SettingsSchema:getItemById("image_gen_model_replicate")
+        TestRunner:assertEquals(SettingsManager:createMenuItem(plugin, rep_item, SettingsSchema).separator, nil)
+        plugin.settings.data.features = {}
+        TestRunner:assertEquals(SettingsManager:createMenuItem(plugin, model_item, SettingsSchema), nil, "hidden")
+        or_row = SettingsManager:createMenuItem(plugin, SettingsSchema:getItemById("image_gen_model_openrouter"), SettingsSchema)
+        TestRunner:assertEquals(or_row.separator, nil)
+        TestRunner:assertEquals(SettingsManager:createMenuItem(plugin, rep_item, SettingsSchema).separator, true,
+            "and after Replicate's, the last provider's, without it")
+        -- a reader with no custom provider who picked another provider of theirs has the row too (B851)
+        plugin.settings.data.features = { image_gen_provider = "ollama", image_gen_model_ollama = "x/z-image-turbo" }
+        model_row = SettingsManager:createMenuItem(plugin, model_item, SettingsSchema)
+        TestRunner:assert(model_row, "shown for a provider picked under Another provider…")
+        TestRunner:assertEquals(model_row.enabled_func(), true)
+        TestRunner:assertEquals(model_row.text_func(), "Other provider model: x/z-image-turbo")
+        TestRunner:assertEquals(SettingsManager:createMenuItem(plugin, rep_item, SettingsSchema).separator, nil,
+            "the model rows then end after that row")
+    end)
+    TestRunner:test("the custom model picker: Server default, or a typed ID", function()
+        local ImageOptionsB = require("koassistant.images.image_options")
+        TestRunner:assertEquals(ImageOptionsB.customModelLabel(nil), "Server default")
+        TestRunner:assertEquals(ImageOptionsB.customModelLabel(false), "Server default")
+        TestRunner:assertEquals(ImageOptionsB.customModelLabel("  "), "Server default")
+        TestRunner:assertEquals(ImageOptionsB.customModelLabel("flux.1-dev"), "flux.1-dev")
+        local features = customFeatures(GATEWAY, { image_gen_provider = "custom_gw", image_gen_model_custom_gw = "flux.1-dev" })
+        local plugin = pluginWith(features)
+        local items = ImageOptionsB.customModelItems(plugin, "custom_gw")
+        TestRunner:assertEquals(#items, 2)
+        TestRunner:assertEquals(items[1].checked_func(), false)
+        TestRunner:assertEquals(items[2].checked_func(), true)
+        TestRunner:assertEquals(items[2].text_func(), "Model ID (flux.1-dev)")
+        items[1].callback()
+        TestRunner:assertEquals(features.image_gen_model_custom_gw, false,
+            "Server default is a stored value: a deleted key would stay in the configuration's copy")
+        TestRunner:assertEquals(items[1].checked_func(), true)
+        TestRunner:assertEquals(items[2].text_func(), "Enter a model ID…")
+        TestRunner:assertEquals(require("koassistant.request.model_lists").resolveImageModel("custom_gw", false), nil,
+            "no model goes out")
+    end)
+    TestRunner:test("the request a custom server gets: the images API's fields, a model only when one is named", function()
+        local features = customFeatures(GATEWAY)
+        local request = ImageGenerator.buildRequest("custom_gw", nil, "A lighthouse", features, { w = 1072, h = 1448 })
+        TestRunner:assertEquals(request.url, "https://gw.example.com/v1/images/generations")
+        TestRunner:assertEquals(request.key_header, "Authorization")
+        TestRunner:assertEquals(request.body.model, nil, "Server default: no model")
+        TestRunner:assertEquals(request.body.prompt, "A lighthouse")
+        TestRunner:assertEquals(request.body.n, 1)
+        TestRunner:assertEquals(request.body.size, "1024x1536", "Fit my screen: the nearest common size")
+        TestRunner:assertEquals(request.body.quality, "low", "Detail goes as the quality (Draft)")
+        TestRunner:assertEquals(request.body.output_format, "jpeg")
+        TestRunner:assertEquals(request.body.response_format, nil)
+        features.image_gen_detail, features.image_gen_shape = "best", "auto"
+        request = ImageGenerator.buildRequest("custom_gw", "flux.1-dev", "A lighthouse", features, { w = 1072, h = 1448 })
+        TestRunner:assertEquals(request.body.model, "flux.1-dev")
+        TestRunner:assertEquals(request.body.quality, "high")
+        TestRunner:assertEquals(request.body.size, nil, "Let the model choose: no size")
+        TestRunner:assertEquals(ImageGenerator.pictureFacts("custom_gw", nil, features).detail, true, "the Detail row applies")
+        TestRunner:assertEquals(ImageGenerator.buildRequest("custom_gone", nil, "x", features), nil)
+    end)
+    TestRunner:test("refusedField and dropRefused: the field a server will not take is left out, then all of them", function()
+        local function sent() return { prompt = "p", n = 1, size = "1024x1536", quality = "low", output_format = "jpeg" } end
+        TestRunner:assertEquals(ImageGenerator.refusedField(400, '{"code":"400","error":"Argument not supported: size"}', sent()),
+            "size", "xAI's sentence")
+        TestRunner:assertEquals(ImageGenerator.refusedField(400,
+            '{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \\"output_format\\": Cannot find field.","status":"INVALID_ARGUMENT"}}',
+            sent()), "output_format", "Google's")
+        TestRunner:assertEquals(ImageGenerator.refusedField(400,
+            '{"error":{"message":"Invalid value: \'low\'. Supported values are: \'standard\' and \'hd\'.","param":"quality","code":"invalid_value"}}',
+            sent()), "quality", "a named param")
+        TestRunner:assertEquals(ImageGenerator.refusedField(422,
+            '{"detail":[{"type":"extra_forbidden","loc":["body","output_format"],"msg":"Extra inputs are not permitted"}]}', sent()),
+            "output_format", "a FastAPI server's")
+        TestRunner:assertEquals(ImageGenerator.refusedField(400, '{"error":{"message":"model is required"}}', sent()), nil)
+        TestRunner:assertEquals(ImageGenerator.refusedField(500, '{"error":"size"}', sent()), nil, "only a refused request")
+        TestRunner:assertEquals(ImageGenerator.refusedField(400, "Argument not supported: size", sent()), "size",
+            "a server that answers in plain words")
+        TestRunner:assertEquals(ImageGenerator.refusedField(400,
+            '[{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \\"quality\\": Cannot find field."}}]',
+            sent()), "quality", "Google's one-element list")
+        -- the error's own param decides, whatever its sentence lists
+        TestRunner:assertEquals(ImageGenerator.refusedField(400,
+            '{"error":{"param":"quality","message":"Unsupported value. Supported parameters: model, prompt, n, size, output_format."}}',
+            sent()), "quality", "the named param, not the first field in the sentence")
+        TestRunner:assertEquals(ImageGenerator.refusedField(400,
+            '{"error":{"param":"model","message":"The model does not support size 1024x1536 at this quality."}}', sent()), nil,
+            "another field's refusal: nothing to drop")
+        TestRunner:assertEquals(ImageGenerator.refusedField(400,
+            '{"error":{"message":"Unsupported parameter: quality. Supported parameters: model, prompt, n, size, output_format."}}',
+            sent()), "quality", "without a param, the field the sentence names first")
+        -- a field's name inside another word, or in the request echoed back, is no refusal of it
+        TestRunner:assertEquals(ImageGenerator.refusedField(400,
+            '{"error":{"message":"The prompt was resized: max_size applies."}}', sent()), nil, "whole words only")
+        TestRunner:assertEquals(ImageGenerator.refusedField(422,
+            '{"detail":[{"type":"missing","loc":["body","model"],"msg":"Field required","input":{"prompt":"p","size":"1024x1536","output_format":"jpeg"}}]}',
+            sent()), nil, "a missing model, with the request echoed back")
+        -- the safety check's refusal is never a wrong request: the prompt is not sent again
+        TestRunner:assertEquals(ImageGenerator.refusedField(400,
+            '{"error":{"message":"Your prompt was rejected by our content filter: a life-size statue"}}', sent()), nil,
+            "a refused prompt that happens to hold a field's name")
+        TestRunner:assertEquals(ImageGenerator.refusedField(400,
+            '{"error":{"code":"moderation_blocked","message":"The size of the figure was flagged.","moderation_details":{"moderation_stage":"input"}}}',
+            sent()), nil, "nor a refused prompt")
+        TestRunner:assertEquals(ImageGenerator.refusedField(400, '{"error":"Argument not supported: size"}', { prompt = "p" }), nil,
+            "a field that was not sent cannot be dropped")
+        local body = sent()
+        local again = ImageGenerator.dropRefused(body, 400, '{"error":"Argument not supported: size"}', 0)
+        TestRunner:assertEquals(again, body)
+        TestRunner:assertEquals(body.size, nil)
+        TestRunner:assertEquals(body.quality, "low", "the first refusal loses the one field")
+        again = ImageGenerator.dropRefused(body, 400, '{"error":"Argument not supported: quality"}', 1)
+        TestRunner:assertEquals(body.quality, nil)
+        TestRunner:assertEquals(body.output_format, nil, "the second one every optional field")
+        TestRunner:assertEquals(body.prompt, "p")
+        TestRunner:assertEquals(ImageGenerator.dropRefused(body, 400, '{"error":"Argument not supported: quality"}', 2), nil,
+            "nothing left to drop: the answer stands")
+    end)
+    TestRunner:test("a custom server draws: no key header for a keyless one, a refused field sent again without it", function()
+        withApikeys({}, function()
+            local features = customFeatures(LOCAL, { image_gen_provider = LOCAL.id })
+            withTransport({ respond = function(n)
+                if n == 1 then return 400, '{"code":"400","error":"Argument not supported: size"}' end
+                return 200, PICTURE
+            end }, function(cap)
+                ImageGenerator._generateImpl("The lamp began to turn.", { provider = "anthropic", features = features },
+                    mockSettings(features), nil, {})
+                TestRunner:assertEquals(#cap.requests, 2, "sent again inside the one request")
+                TestRunner:assertEquals(cap.requests[1].url, "http://192.168.1.10:8080/v1/images/generations")
+                TestRunner:assertEquals(cap.requests[1].headers.Authorization, nil, "no key, no header")
+                TestRunner:assertEquals(cap.requests[1].redirect, false, "a custom server's request follows no redirect")
+                TestRunner:assertEquals(cap.body(1).size, "1536x1024", "the test screen is wide")
+                TestRunner:assertEquals(cap.body(2).size, nil, "without the field it refused")
+                TestRunner:assertEquals(cap.body(2).quality, "low", "the others stay")
+                TestRunner:assertEquals(cap.body(2).model, nil, "Server default")
+                TestRunner:assertEquals(tonumber(cap.requests[2].headers["Content-Length"]), #cap.requests[2].body)
+                TestRunner:assert(cap.status_text:find("Generating image with My LocalAI…", 1, true), cap.status_text)
+                cap.step()
+                TestRunner:assertEquals(cap.saved and cap.saved.bytes, "PICTURE")
+                TestRunner:assertEquals(cap.saved.meta.provider, "custom_local")
+                TestRunner:assertEquals(cap.saved.meta.provider_name, "My LocalAI", "its name goes into the picture's record")
+                TestRunner:assertEquals(cap.saved.meta.model, nil)
+            end)
+        end)
+    end)
+    TestRunner:test("a gateway draws with its key and a typed model; a server that refuses twice gets the bare request", function()
+        withApikeys({}, function()
+            local features = customFeatures(GATEWAY, { image_gen_provider = GATEWAY.id, image_gen_model_custom_gw = "flux.1-dev",
+                api_keys = { [GATEWAY.id] = "gw-real-key" } })
+            withTransport({ respond = function(n)
+                if n == 1 then return 400, '{"error":{"message":"Unknown name \\"output_format\\": Cannot find field."}}' end
+                if n == 2 then return 400, '{"error":{"message":"Unknown name \\"quality\\": Cannot find field."}}' end
+                return 200, PICTURE
+            end }, function(cap)
+                ImageGenerator._generateImpl("The lamp began to turn.", { provider = "anthropic", features = features },
+                    mockSettings(features), nil, {})
+                TestRunner:assertEquals(#cap.requests, 3)
+                TestRunner:assertEquals(cap.requests[1].headers.Authorization, "Bearer gw-real-key")
+                TestRunner:assertEquals(cap.body(1).model, "flux.1-dev")
+                TestRunner:assertEquals(cap.body(2).output_format, nil)
+                TestRunner:assertEquals(cap.body(2).size, "1536x1024")
+                local last = cap.body(3)
+                TestRunner:assertEquals(last.size, nil)
+                TestRunner:assertEquals(last.quality, nil)
+                TestRunner:assertEquals(last.model, "flux.1-dev")
+                TestRunner:assert(cap.status_text:find("Generating image with Gateway / flux.1-dev…", 1, true), cap.status_text)
+                cap.step()
+                TestRunner:assertEquals(cap.saved.meta.model, "flux.1-dev")
+            end)
+            -- a refusal that names no field stands, with the model hint when none is set
+            features.image_gen_model_custom_gw = false
+            withTransport({ respond = function() return 400, '{"error":{"message":"model is required"}}' end }, function(cap)
+                ImageGenerator._generateImpl("The lamp began to turn.", { provider = "anthropic", features = features },
+                    mockSettings(features), nil, {})
+                TestRunner:assertEquals(#cap.requests, 1, "not sent again")
+                cap.step()
+                local text = cap.shown[#cap.shown].text
+                TestRunner:assert(text:find("HTTP 400: model is required", 1, true), text)
+                TestRunner:assert(text:find("No image model is set for this provider.", 1, true), text)
+            end)
+            -- nothing at the images address
+            withTransport({ respond = function() return 404, "404 page not found" end }, function(cap)
+                ImageGenerator._generateImpl("The lamp began to turn.", { provider = "anthropic", features = features },
+                    mockSettings(features), nil, {})
+                cap.step()
+                local text = cap.shown[#cap.shown].text
+                TestRunner:assert(text:find("HTTP 404: 404 page not found", 1, true), text)
+                TestRunner:assert(text:find("This server may not make images.", 1, true), text)
+                TestRunner:assertEquals(cap.shown[#cap.shown].buttons, nil, "a notice: no other provider is tried")
+            end)
+        end)
+    end)
+    TestRunner:test("a custom server's safety refusal is never sent again, and offers the plainer description", function()
+        withApikeys({}, function()
+            local features = customFeatures(LOCAL, { image_gen_provider = LOCAL.id })
+            withTransport({ respond = function()
+                return 400, '{"error":{"code":"moderation_blocked","message":"The safety system rejected a life-size figure.","moderation_details":{"moderation_stage":"output"}}}'
+            end }, function(cap)
+                ImageGenerator._generateImpl("The lamp began to turn.", { provider = "anthropic", features = features },
+                    mockSettings(features), nil, {})
+                TestRunner:assertEquals(#cap.requests, 1, "the word size in a refusal's sentence is no refused field")
+                cap.step()
+                TestRunner:assertEquals(table.concat(cap.texts(), " | "), "Try a plainer description | Close")
+            end)
+        end)
+    end)
+    TestRunner:test("a built-in provider's failure carries no custom hint, and its request is sent once", function()
+        withApikeys({ openai = "sk-real-key" }, function()
+            withTransport({ respond = function() return 400, '{"error":{"message":"Unknown parameter: \'size\'.","param":"size"}}' end },
+                function(cap)
+                    ImageGenerator._askAndRun("openai", "The lamp began to turn.", config(), mockSettings({}), nil, {})
+                    TestRunner:assertEquals(#cap.requests, 1)
+                    TestRunner:assertEquals(cap.requests[1].redirect, nil)
+                    cap.step()
+                    TestRunner:assertEquals(cap.shown[#cap.shown].text,
+                        "Image generation failed:\n\nHTTP 400: Unknown parameter: 'size'.")
+                end)
+        end)
+    end)
+    TestRunner:test("a custom server's link: its own with the key and no redirect, another host's without the key", function()
+        withApikeys({}, function()
+            local features = customFeatures(GATEWAY, { image_gen_provider = GATEWAY.id,
+                api_keys = { [GATEWAY.id] = "gw-real-key" } })
+            local function run(link, check)
+                withTransport({ respond = function(n)
+                    if n == 1 then return 200, '{"data":[{"url":"' .. link .. '"}]}' end
+                    return 200, "BYTES"
+                end }, function(cap)
+                    ImageGenerator._generateImpl("The lamp began to turn.", { provider = "anthropic", features = features },
+                        mockSettings(features), nil, {})
+                    cap.step()
+                    check(cap)
+                end)
+            end
+            run("/generated-images/a.png", function(cap)
+                TestRunner:assertEquals(cap.requests[2].url, "https://gw.example.com/generated-images/a.png", "a link without a host")
+                TestRunner:assertEquals(cap.requests[2].headers.Authorization, "Bearer gw-real-key")
+                TestRunner:assertEquals(cap.requests[2].redirect, false, "the key follows no redirect")
+                cap.step()
+                TestRunner:assertEquals(cap.saved and cap.saved.bytes, "BYTES")
+            end)
+            run("https://GW.example.com:443/files/a.png", function(cap)
+                TestRunner:assertEquals(cap.requests[2].headers.Authorization, "Bearer gw-real-key", "the same server, written otherwise")
+            end)
+            run("https://cdn.example.net/a.png", function(cap)
+                TestRunner:assertEquals(cap.requests[2].headers, nil, "another host never sees the key")
+                TestRunner:assertEquals(cap.requests[2].redirect, nil)
+            end)
+            run("http://gw.example.com/a.png", function(cap)
+                TestRunner:assertEquals(cap.requests[2].headers, nil, "nor the same host without TLS")
+            end)
+            run("//evil.example.net/a.png", function(cap)
+                TestRunner:assertEquals(#cap.requests, 1, "a link with no scheme is not fetched")
+                TestRunner:assert(cap.shown[#cap.shown].text:find("a link that cannot be fetched", 1, true))
+            end)
+            run("https://gw.example.com@evil.example.net/a.png", function(cap)
+                TestRunner:assertEquals(#cap.requests, 1, "nor one with a user part")
+            end)
+            -- a link that some URL readers end at "?" or "#" and others at the slash: the host after
+            -- the "@" must never be taken for the server
+            run("https://gw.example.com?@evil.example.net/a.png", function(cap)
+                TestRunner:assertEquals(#cap.requests, 1, "a query before a user part")
+            end)
+            run("https://gw.example.com#@evil.example.net/a.png", function(cap)
+                TestRunner:assertEquals(#cap.requests, 1, "a fragment before a user part")
+            end)
+            run("https://gw.example.com/files/a.png?size=large#top", function(cap)
+                TestRunner:assertEquals(cap.requests[2].headers.Authorization, "Bearer gw-real-key",
+                    "a query and a fragment after the path are the server's own")
+            end)
+        end)
+    end)
+    TestRunner:test("the picture inside the link is read; the gallery names the custom provider that drew", function()
+        local parsed = ImageGenerator.parseResponse("custom_gw", '{"data":[{"url":"data:image/png;base64,T0s="}]}')
+        TestRunner:assertEquals(parsed.bytes, "T0s=") -- mime.unb64 is a stand-in above
+        parsed = ImageGenerator.parseResponse("custom_gw", '{"data":[{"url":"DATA:IMAGE/PNG;BASE64,T0s="}]}')
+        TestRunner:assertEquals(parsed.bytes, "T0s=")
+        local none, message = ImageGenerator.parseResponse("custom_gw", '{"data":[{"url":"data:text/html;base64,T0s="}]}')
+        TestRunner:assertEquals(none, nil)
+        TestRunner:assertEquals(message, "Failed to decode image data.")
+        local ImageBrowser = loadBrowser()
+        TestRunner:assert(ImageBrowser.holdText({ prompt = "P", provider = "custom_gw", provider_name = "Gateway", model = "flux.1-dev" })
+            :find("Drawn by Gateway / flux.1-dev.", 1, true))
+        TestRunner:assert(ImageBrowser.holdText({ prompt = "P", provider = "custom_local", provider_name = "My LocalAI" })
+            :find("Drawn by My LocalAI.", 1, true), "no model named: the server's own")
+        withImageIndex(function()
+            touchFile("a.jpg")
+            ImageGenerator.recordImage("a.jpg", nil, "P", nil, { provider = "custom_gw", provider_name = "Gateway" })
+            TestRunner:assertEquals(ImageGenerator.readIndex()["a.jpg"].provider_name, "Gateway")
+            ImageGenerator.recordImage("a.jpg", nil, "P", nil, { provider = "openai", model = "m" })
+            TestRunner:assertEquals(ImageGenerator.readIndex()["a.jpg"].provider_name, nil)
+        end)
+    end)
+    TestRunner:test("the picture popup with a custom provider: its name, its model, the two pickers", function()
+        local features = customFeatures(GATEWAY, { image_gen_provider = "custom_gw", api_keys = { custom_gw = "gw-real-key" } })
+        local plugin = pluginWith(features)
+        local popup
+        plugin.imageStyleItems = function() return {} end
+        plugin.showQuickSettingsPopup = function(_self, title, items, _close, on_close)
+            popup = { title = title, items = items, on_close = on_close }
+        end
+        withApikeys({}, function()
+            local function rebuild() end
+            local function drawnRow()
+                local rows = ImageOptions.rows(plugin, {}, rebuild)
+                local by = {}
+                for _idx, r in ipairs(rows) do by[r.id] = r end
+                return by.drawn, by.look
+            end
+            local drawn, look = drawnRow()
+            TestRunner:assertEquals(drawn.items[1].text, "Provider: Gateway ▾")
+            TestRunner:assertEquals(drawn.items[2].text, "Model: Server default ▾")
+            TestRunner:assert(look.items[2].enabled, "Detail applies: it goes as the quality")
+            drawn.items[1].callback()
+            TestRunner:assertEquals(popup.title, "Provider: Gateway", "titled as Settings titles the row")
+            TestRunner:assertEquals(#popup.items, 8, "Follow main provider, the five, the custom one, Another provider…")
+            TestRunner:assertEquals(popup.items[7].text, "Gateway")
+            TestRunner:assert(popup.items[7].checked_func(), "the list stands on it")
+            TestRunner:assertEquals(popup.items[8].text, "Another provider…", "a computed label, shown")
+            TestRunner:assert(type(popup.items[8].replace_items) == "function", "it swaps the popup's list")
+            TestRunner:assert(popup.on_close == rebuild, "the list comes back to the popup")
+            drawn.items[2].callback()
+            TestRunner:assertEquals(popup.title, "Other provider model: Server default")
+            TestRunner:assertEquals(#popup.items, 2)
+            TestRunner:assertEquals(popup.items[2].text, "Enter a model ID…", "a computed label, shown")
+            features.image_gen_model_custom_gw = "flux.1-dev"
+            drawn = drawnRow()
+            TestRunner:assertEquals(drawn.items[2].text, "Model: flux.1-dev ▾")
+            -- another provider picked: its own model row again
+            features.image_gen_provider = "openai"
+        end)
+        withApikeys({ openai = "sk-real-key" }, function()
+            local rows = ImageOptions.rows(plugin, {}, function() end)
+            local drawn = rows[#rows]
+            TestRunner:assertEquals(drawn.items[1].text, "Provider: OpenAI ▾")
+            TestRunner:assertEquals(drawn.items[2].text, "Model: gpt-image-2.6-flare ▾")
+        end)
+    end)
+    TestRunner:test("removing a custom provider takes its image model and its place as Provider with it", function()
+        local f = assert(io.open("main.lua", "r"))
+        local main_src = f:read("*a")
+        f:close()
+        local s = assert(main_src:find("\nfunction AskGPT:removeCustomProvider(", 1, true))
+        local e = assert(main_src:find("\nend\n", s, true))
+        local AskGPT = assert(load("local AskGPT = {}\n" .. main_src:sub(s + 1, e + 4) .. "\nreturn AskGPT",
+            "=main.lua (cut)"))()
+        local features = customFeatures(GATEWAY, { provider = "anthropic", image_gen_provider = "custom_gw",
+            image_gen_model_custom_gw = "flux.1-dev",
+            image_gen_writer_model = "pick", image_gen_writer_pick = { provider = "custom_gw", model = "big-writer" } })
+        AskGPT.settings = {
+            readSetting = function() return features end, saveSetting = function() end, flush = function() end,
+        }
+        AskGPT.updateConfigFromSettings = function() end
+        TestRunner:assertEquals(AskGPT:removeCustomProvider("custom_gw"), true)
+        TestRunner:assertEquals(features.image_gen_provider, "auto", "Provider goes back to Follow main provider")
+        TestRunner:assertEquals(features.image_gen_model_custom_gw, nil)
+        -- the prompt writer's own model was one of that provider's (B850): back to the chat model
+        TestRunner:assertEquals(features.image_gen_writer_model, "chat")
+        TestRunner:assertEquals(require("koassistant.images.prompt_writer").pickedModel(features), nil)
+        -- a writer's model of another provider is left alone
+        features = customFeatures(GATEWAY, { image_gen_writer_model = "pick",
+            image_gen_writer_pick = { provider = "openai", model = "gpt-big" } })
+        AskGPT:removeCustomProvider("custom_gw")
+        TestRunner:assertEquals(features.image_gen_writer_model, "pick")
+        TestRunner:assertEquals(features.image_gen_writer_pick.model, "gpt-big")
+        -- the Remove all button does the same for each
+        local all = assert(main_src:find('text = T(_("Remove all (%1)"), #custom_providers),', 1, true))
+        local close = assert(main_src:find("features.custom_providers = {}", all, true))
+        local body = main_src:sub(all, close)
+        TestRunner:assert(body:find('features["image_gen_model_" .. cp.id] = nil', 1, true), "Remove all clears each image model")
+        TestRunner:assert(body:find('if features.image_gen_provider == cp.id then features.image_gen_provider = "auto" end', 1, true),
+            "and the Provider pick")
+        TestRunner:assert(body:find('features.image_gen_writer_pick.provider == cp.id then', 1, true),
+            "and the prompt writer's own model")
+    end)
+
+    print("  [Any provider the reader has set up (B851)]")
+    local ConfigHelperB = require("koassistant.core.config_helper")
+    TestRunner:test("ConfigHelper.chatUrl: where a built-in provider's chat requests go, from the settings alone", function()
+        TestRunner:assertEquals(ConfigHelperB.chatUrl("deepseek", {}), "https://api.deepseek.com/v1/chat/completions")
+        TestRunner:assertEquals(ConfigHelperB.chatUrl("zai", { zai_region = "china" }),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions", "the handler's own region hook")
+        TestRunner:assertEquals(ConfigHelperB.chatUrl("ollama", nil), "http://localhost:11434/api/chat")
+        TestRunner:assertEquals(ConfigHelperB.chatUrl("ollama", { ollama_endpoints = { active = "http://192.168.1.5:11434" } }),
+            "http://192.168.1.5:11434/api/chat", "the server picked in the model menu")
+        TestRunner:assertEquals(ConfigHelperB.chatUrl("custom_gw", {}), nil, "no built-in provider")
+        TestRunner:assertEquals(ConfigHelperB.chatUrl(nil, {}), nil)
+        ConfigHelperB.setFileProviderSettings({ zai = { base_url = "http://127.0.0.1:9000/zai/v1/chat/completions" },
+            ollama = { base_url = "http://127.0.0.1:9000/ollama/api/chat" }, deepseek = { base_url = "" }, kimi = "text" })
+        local ok, err = pcall(function()
+            TestRunner:assertEquals(ConfigHelperB.chatUrl("zai", { zai_region = "china" }),
+                "http://127.0.0.1:9000/zai/v1/chat/completions", "configuration.lua's address is the reader's own: no region")
+            TestRunner:assertEquals(ConfigHelperB.chatUrl("ollama", {}), "http://127.0.0.1:9000/ollama/api/chat")
+            TestRunner:assertEquals(ConfigHelperB.chatUrl("ollama", { ollama_endpoints = { active = "http://192.168.1.5:11434" } }),
+                "http://192.168.1.5:11434/api/chat", "the model menu's server beats the file, as in a request")
+            TestRunner:assertEquals(ConfigHelperB.chatUrl("deepseek", {}), "https://api.deepseek.com/v1/chat/completions",
+                "an empty address is none")
+            TestRunner:assertEquals(ConfigHelperB.chatUrl("kimi", {}), "https://api.moonshot.ai/v1/chat/completions")
+            -- the order is the request path's own: mergeWithDefaults hands the handlers the same override
+            local merged = ConfigHelperB:mergeWithDefaults({ features = { ollama_endpoints = { active = "http://192.168.1.5:11434" } },
+                provider_settings = { ollama = { base_url = "http://127.0.0.1:9000/ollama/api/chat" } } }, "ollama")
+            TestRunner:assertEquals(merged.base_url, "http://192.168.1.5:11434/api/chat")
+        end)
+        ConfigHelperB.setFileProviderSettings(nil)
+        if not ok then error(err, 0) end
+    end)
+    TestRunner:test("builtinEndpoint: OpenAI's images route beside a provider's own chat address, or none", function()
+        local function route(id, features)
+            local e = ImageGenerator.builtinEndpoint(id, features or {})
+            return e and e.url or nil
+        end
+        TestRunner:assertEquals(route("deepseek"), "https://api.deepseek.com/v1/images/generations")
+        TestRunner:assertEquals(route("together"), "https://api.together.xyz/v1/images/generations")
+        TestRunner:assertEquals(route("zai"), "https://api.z.ai/api/paas/v4/images/generations")
+        TestRunner:assertEquals(route("zai", { zai_region = "china" }), "https://open.bigmodel.cn/api/paas/v4/images/generations",
+            "the key's own platform")
+        TestRunner:assertEquals(route("ollama"), "http://localhost:11434/v1/images/generations",
+            "Ollama answers OpenAI's format at /v1, not beside its own chat address")
+        TestRunner:assertEquals(route("ollama", { ollama_endpoints = { active = "http://192.168.1.5:11434" } }),
+            "http://192.168.1.5:11434/v1/images/generations")
+        local e = ImageGenerator.builtinEndpoint("ollama", {})
+        TestRunner:assertEquals(e.key_required, false, "no key needed")
+        TestRunner:assertEquals(e.open, true)
+        TestRunner:assertEquals(e.origin_key, "http://localhost:11434")
+        e = ImageGenerator.builtinEndpoint("together", {})
+        TestRunner:assertEquals(e.key_required, true)
+        TestRunner:assertEquals(e.key_header, "Authorization")
+        -- a custom provider's endpoint says the same of itself
+        TestRunner:assertEquals(ImageGenerator.customEndpoint(LOCAL.id, customFeatures(LOCAL)).key_required, false)
+        TestRunner:assertEquals(ImageGenerator.customEndpoint(GATEWAY.id, customFeatures(GATEWAY)).key_required, true)
+        TestRunner:assertEquals(ImageGenerator.customEndpoint(GATEWAY.id, customFeatures(GATEWAY)).open, true)
+        TestRunner:assertEquals(ImageGenerator.openEndpoint(GATEWAY.id, customFeatures(GATEWAY)).url,
+            "https://gw.example.com/v1/images/generations")
+        TestRunner:assertEquals(ImageGenerator.openEndpoint("ollama", {}).url, "http://localhost:11434/v1/images/generations")
+        TestRunner:assertEquals(ImageGenerator.builtinEndpoint("custom_gw", customFeatures(GATEWAY)), nil, "a custom id is no built-in")
+        TestRunner:assertEquals(ImageGenerator.builtinEndpoint(nil, {}), nil)
+        -- which built-in providers there is no way to ask: the image providers have a request of their own, the
+        -- others speak a format with no images route beside it
+        local none = {}
+        local Defaults = require("koassistant.api.defaults")
+        for id in pairs(Defaults.ProviderDefaults) do
+            if not ImageGenerator.builtinEndpoint(id, {}) then none[#none + 1] = id end
+        end
+        table.sort(none)
+        TestRunner:assertEquals(table.concat(none, " "),
+            "anthropic bedrock cohere gemini openai openai_codex openrouter perplexity xai")
+        for _i, id in ipairs({ "openai", "xai", "gemini", "openrouter" }) do
+            TestRunner:assertEquals(ImageGenerator.openEndpoint(id, {}), nil, id .. " keeps its own request")
+        end
+        -- the reader's own address for it (configuration.lua): the images route beside THAT, or none
+        ConfigHelperB.setFileProviderSettings({ deepseek = { base_url = "http://127.0.0.1:9000/deepseek/v1/chat/completions" },
+            together = { base_url = "https://proxy.example.com/relay" }, ollama = { base_url = "http://127.0.0.1:9000/ollama/api/chat" },
+            nvidia = { base_url = "https://user:pw@proxy.example.com/v1/chat/completions" } })
+        local ok, err = pcall(function()
+            TestRunner:assertEquals(route("deepseek"), "http://127.0.0.1:9000/deepseek/v1/images/generations")
+            TestRunner:assertEquals(route("ollama"), "http://127.0.0.1:9000/ollama/v1/images/generations")
+            TestRunner:assertEquals(route("together"), nil, "an address of another shape gives no route")
+            TestRunner:assertEquals(route("nvidia"), nil, "nor one a URL reader could take two ways")
+        end)
+        ConfigHelperB.setFileProviderSettings(nil)
+        if not ok then error(err, 0) end
+    end)
+    TestRunner:test("another provider draws only when it is picked, with its key or none", function()
+        withApikeys({ openai = "sk-real-key" }, function()
+            local settings = mockSettings({})
+            -- Follow main provider with Ollama or Together as the chat provider: never unpicked
+            local provider, reason = ImageGenerator.effectiveProvider({}, "ollama", settings)
+            TestRunner:assertEquals(provider, nil)
+            TestRunner:assertEquals(reason, "no_endpoint")
+            TestRunner:assertEquals(ImageGenerator.offered({}, "ollama", settings), true, "an image key: the button, and the question")
+            TestRunner:assertEquals(table.concat(ImageGenerator.askChoices({}, "ollama", settings), " "), "openai",
+                "the question lists the image providers with a key, never a provider nobody picked")
+            -- picked: Ollama needs no key, a service needs its own
+            TestRunner:assertEquals(ImageGenerator.effectiveProvider({ image_gen_provider = "ollama" }, "anthropic", settings), "ollama")
+            provider, reason = ImageGenerator.effectiveProvider({ image_gen_provider = "together" }, "anthropic", settings)
+            TestRunner:assertEquals(reason, "no_key")
+            TestRunner:assertEquals(ImageGenerator.effectiveProvider({ image_gen_provider = "together" }, "anthropic",
+                mockSettings({ api_keys = { together = "tg-real-key" } })), "together")
+            -- one there is no way to ask
+            provider, reason = ImageGenerator.effectiveProvider({ image_gen_provider = "anthropic" }, "anthropic", settings)
+            TestRunner:assertEquals(reason, "no_endpoint")
+        end)
+        withApikeys({}, function()
+            TestRunner:assertEquals(ImageGenerator.offered({}, "ollama", mockSettings({})), false,
+                "no image key and nothing picked: no button")
+            TestRunner:assertEquals(ImageGenerator.offered({ image_gen_provider = "ollama" }, "ollama", mockSettings({})), true)
+        end)
+    end)
+    local function named(_self, id)
+        local names = { ollama = "Ollama", together = "Together", deepseek = "DeepSeek", anthropic = "Anthropic" }
+        return names[id] or id
+    end
+    TestRunner:test("otherProviders: the reader's other providers that can be asked, by name", function()
+        withApikeys({ together = "tg-real-key", anthropic = "sk-ant-real-key", openai = "sk-real-key", deepseek = "ds-real-key" }, function()
+            local plugin = { getProviderDisplayName = named }
+            local texts, values = {}, {}
+            for _i, o in ipairs(ImageGenerator.otherProviders({}, mockSettings({}), plugin)) do
+                texts[#texts + 1], values[#values + 1] = o.text, o.value
+            end
+            TestRunner:assertEquals(table.concat(texts, " | "), "DeepSeek | Ollama | Together",
+                "set up and askable: not Anthropic (no way to ask), not OpenAI (an image provider)")
+            TestRunner:assertEquals(table.concat(values, " "), "deepseek ollama together")
+            TestRunner:assertEquals(ImageGenerator.providerOptionText({}, "together", plugin), "Together")
+            TestRunner:assertEquals(ImageGenerator.providerOptionText({}, "anthropic", plugin), "anthropic",
+                "a value that is no choice stays as stored")
+        end)
+        withApikeys({}, function()
+            local list = ImageGenerator.otherProviders({}, mockSettings({}), nil)
+            TestRunner:assertEquals(#list, 1, "with no key at all: the one provider that needs none")
+            TestRunner:assertEquals(list[1].value, "ollama")
+        end)
+    end)
+    TestRunner:test("the Provider list's Another provider…: the pick is saved and its model ID asked for at once", function()
+        local ImageOptionsB = require("koassistant.images.image_options")
+        local UIManager = require("ui/uimanager")
+        local real_show, real_input = UIManager.show, package.loaded["ui/widget/inputdialog"]
+        local boxes = {}
+        package.loaded["ui/widget/inputdialog"] = {
+            new = function(_self, o)
+                o.typed = o.input
+                o.getInputText = function(self_d) return self_d.typed end
+                o.onShowKeyboard = function() end
+                boxes[#boxes + 1] = o
+                return o
+            end,
+        }
+        UIManager.show = function() end
+        local ok, err = pcall(function()
+            withApikeys({ together = "tg-real-key" }, function()
+                local features = customFeatures(GATEWAY)
+                local plugin = pluginWith(features)
+                plugin.getProviderDisplayName = named
+                local after = 0
+                local items = ImageOptionsB.providerItems(plugin, function() after = after + 1 end)
+                local last = items[#items]
+                TestRunner:assertEquals(#items, 8, "Follow main provider, the five, the custom one, Another provider…")
+                TestRunner:assertEquals(last.text_func(), "Another provider…")
+                TestRunner:assertEquals(last.checked_func(), false)
+                TestRunner:assert(last.sub_item_table_func == last.replace_items,
+                    "one list: a level of the Settings menu, the popup's list swapped")
+                TestRunner:assertEquals(last.callback, nil, "nothing happens before a provider is tapped")
+                TestRunner:assertEquals(last.radio, true, "drawn as a choice among the others")
+                local others = last.replace_items()
+                TestRunner:assertEquals(#others, 3)
+                TestRunner:assertEquals(others[1].text, "Ollama")
+                TestRunner:assertEquals(others[2].text, "Together")
+                TestRunner:assertEquals(others[2].separator, true, "a line under the providers")
+                TestRunner:assertEquals(others[3].text, "Add custom provider...", "the model menu's own row, last")
+                TestRunner:assertEquals(others[2].opens_dialog, true, "the popup closes for the box")
+                TestRunner:assertEquals(others[2].checked_func(), false)
+                -- Together: saved as Provider, and the model's ID asked for
+                others[2].callback()
+                TestRunner:assertEquals(features.image_gen_provider, "together")
+                TestRunner:assertEquals(#boxes, 1)
+                TestRunner:assertEquals(boxes[1].title, "Image model ID")
+                TestRunner:assertEquals(boxes[1].description,
+                    "The image model's ID, as Together names it. Cancel leaves it to the server's own default.")
+                TestRunner:assertEquals(after, 0, "the popup waits for the box")
+                boxes[1].typed = "  black-forest-labs/FLUX.1-schnell "
+                boxes[1].buttons[1][2].callback()  -- Save
+                TestRunner:assertEquals(features.image_gen_model_together, "black-forest-labs/FLUX.1-schnell")
+                TestRunner:assertEquals(after, 1)
+                TestRunner:assertEquals(last.text_func(), "Another provider (Together)")
+                TestRunner:assertEquals(last.checked_func(), true)
+                TestRunner:assertEquals(others[2].checked_func(), true)
+                TestRunner:assertEquals(items[1].checked_func(), false)
+                TestRunner:assertEquals(ImageGenerator.providerOptionText(features, features.image_gen_provider, plugin), "Together")
+                TestRunner:assertEquals(ImageGenerator.effectiveProvider(features, "anthropic", plugin.settings), "together")
+                -- a provider whose model is stored: no box
+                others[2].callback()
+                TestRunner:assertEquals(#boxes, 1)
+                TestRunner:assertEquals(after, 2)
+                -- Ollama, and Cancel in its box: picked, the server's own model
+                others[1].callback()
+                TestRunner:assertEquals(features.image_gen_provider, "ollama")
+                TestRunner:assertEquals(#boxes, 2)
+                boxes[2].buttons[1][1].callback()  -- Cancel
+                TestRunner:assertEquals(features.image_gen_model_ollama, nil)
+                TestRunner:assertEquals(after, 3)
+                TestRunner:assertEquals(last.text_func(), "Another provider (Ollama)")
+                -- a listed choice again: the row is a plain one again
+                items[2].callback()
+                TestRunner:assertEquals(features.image_gen_provider, "openai")
+                TestRunner:assertEquals(last.text_func(), "Another provider…")
+                TestRunner:assertEquals(last.checked_func(), false)
+            end)
+        end)
+        UIManager.show, package.loaded["ui/widget/inputdialog"] = real_show, real_input
+        if not ok then error(err, 0) end
+    end)
+    TestRunner:test("the picture popup with another provider drawing: its name, its model, the same two pickers", function()
+        local features = { image_gen_provider = "ollama", image_gen_model_ollama = "x/z-image-turbo" }
+        local plugin = pluginWith(features)
+        plugin.getProviderDisplayName = named
+        plugin.imageStyleItems = function() return {} end
+        local popup
+        plugin.showQuickSettingsPopup = function(_self, title, items) popup = { title = title, items = items } end
+        withApikeys({}, function()
+            local rows = ImageOptions.rows(plugin, {}, function() end)
+            local drawn = rows[#rows]
+            TestRunner:assertEquals(drawn.items[1].text, "Provider: Ollama ▾")
+            TestRunner:assertEquals(drawn.items[2].text, "Model: x/z-image-turbo ▾")
+            drawn.items[1].callback()
+            TestRunner:assertEquals(popup.title, "Provider: Ollama")
+            TestRunner:assertEquals(popup.items[#popup.items].text, "Another provider (Ollama)")
+            TestRunner:assert(popup.items[#popup.items].checked_func(), "the list stands on it")
+            drawn.items[2].callback()
+            TestRunner:assertEquals(popup.title, "Other provider model: x/z-image-turbo")
+            TestRunner:assertEquals(popup.items[2].text, "Model ID (x/z-image-turbo)")
+        end)
+    end)
+    TestRunner:test("the request another provider gets is a custom server's: Ollama without a key, a service with its own", function()
+        local request = ImageGenerator.buildRequest("ollama", "x/z-image-turbo", "A lighthouse", {}, { w = 1072, h = 1448 })
+        TestRunner:assertEquals(request.url, "http://localhost:11434/v1/images/generations")
+        TestRunner:assertEquals(request.body.model, "x/z-image-turbo")
+        TestRunner:assertEquals(request.body.size, "1024x1536")
+        TestRunner:assertEquals(request.body.response_format, nil)
+        TestRunner:assertEquals(ImageGenerator.pictureFacts("ollama", nil, {}).detail, true)
+        TestRunner:assertEquals(ImageGenerator.buildRequest("anthropic", nil, "x", {}), nil, "no way to ask")
+        withApikeys({}, function()
+            local features = { image_gen_provider = "ollama", image_gen_model_ollama = "x/z-image-turbo" }
+            withTransport({ respond = function(n)
+                if n == 1 then return 400, '{"error":{"message":"unsupported field: quality"}}' end
+                return 200, PICTURE
+            end }, function(cap)
+                ImageGenerator._generateImpl("The lamp began to turn.", { provider = "anthropic", features = features },
+                    mockSettings(features), nil, { plugin = { getProviderDisplayName = named } })
+                TestRunner:assertEquals(cap.requests[1].url, "http://localhost:11434/v1/images/generations")
+                TestRunner:assertEquals(cap.requests[1].headers.Authorization, nil, "no key, no header")
+                TestRunner:assertEquals(cap.requests[1].redirect, false, "no redirect is followed")
+                TestRunner:assertEquals(cap.body(1).model, "x/z-image-turbo")
+                TestRunner:assertEquals(#cap.requests, 2, "a field it refuses is left out of a second send")
+                TestRunner:assertEquals(cap.body(2).quality, nil)
+                TestRunner:assert(cap.status_text:find("Generating image with Ollama / x/z-image-turbo…", 1, true), cap.status_text)
+                cap.step()
+                TestRunner:assertEquals(cap.saved and cap.saved.bytes, "PICTURE")
+                TestRunner:assertEquals(cap.saved.meta.provider, "ollama")
+                TestRunner:assertEquals(cap.saved.meta.provider_name, "Ollama", "its name goes into the picture's record")
+            end)
+            -- no model named: the server's own sentence, and where the ID is entered
+            features.image_gen_model_ollama = false
+            withTransport({ respond = function() return 400, '{"error":{"message":"model is required"}}' end }, function(cap)
+                ImageGenerator._generateImpl("The lamp began to turn.", { provider = "anthropic", features = features },
+                    mockSettings(features), nil, {})
+                TestRunner:assertEquals(cap.body(1).model, nil)
+                cap.step()
+                local text = cap.shown[#cap.shown].text
+                TestRunner:assert(text:find("HTTP 400: model is required", 1, true), text)
+                TestRunner:assert(text:find("Image Generation → Other provider model.", 1, true), text)
+            end)
+        end)
+        withApikeys({ together = "tg-real-key" }, function()
+            local features = { image_gen_provider = "together", image_gen_model_together = "black-forest-labs/FLUX.1-schnell" }
+            withTransport({ respond = function() return 404, "404 page not found" end }, function(cap)
+                ImageGenerator._generateImpl("The lamp began to turn.", { provider = "anthropic", features = features },
+                    mockSettings(features), nil, {})
+                TestRunner:assertEquals(cap.requests[1].url, "https://api.together.xyz/v1/images/generations")
+                TestRunner:assertEquals(cap.requests[1].headers.Authorization, "Bearer tg-real-key", "the provider's own key")
+                cap.step()
+                TestRunner:assert(cap.shown[#cap.shown].text:find("This server may not make images.", 1, true),
+                    "nothing at the images address: said, and no other provider tried")
+            end)
+        end)
+    end)
+    TestRunner:test("the first tap's question is one text whatever the chat provider, its choices right under it", function()
+        withApikeys({ openai = "sk-real-key" }, function()
+            local stored = {}
+            local settings = {
+                readSetting = function(_self, key) return key == "features" and stored or nil end,
+                saveSetting = function(_self, key, val) if key == "features" then stored = val end end,
+                flush = function() end,
+            }
+            local UIManager = require("ui/uimanager")
+            local real_show = UIManager.show
+            local shown = {}
+            UIManager.show = function(_self, w) shown[#shown + 1] = w end
+            local ok, err = pcall(function()
+                local plugin = { getProviderDisplayName = named }
+                local SAVED = "Your answer is saved as the image provider (Settings → Advanced → Image Generation → Provider)."
+                -- a provider that could be asked, one there is no way to ask, a chat service: one sentence
+                for _i, case in ipairs({ { "ollama", "Ollama" }, { "anthropic", "Anthropic" }, { "deepseek", "DeepSeek" } }) do
+                    shown = {}
+                    ImageGenerator._generateImpl("a castle", { provider = case[1], features = {} }, settings, nil, { plugin = plugin })
+                    local dialog = shown[1]
+                    TestRunner:assertEquals(dialog and dialog.title,
+                        case[2] .. " is not one of the image providers KOAssistant knows. " .. SAVED .. "\n\nMake images with:")
+                    TestRunner:assertEquals(dialog.title:find("can't", 1, true), nil, "nothing about what its server can do")
+                    TestRunner:assertEquals(#dialog.buttons, 2, "the keyed image provider and Cancel (this plugin can show no list)")
+                    TestRunner:assertEquals(dialog.buttons[1][1].text, "OpenAI")
+                end
+                -- no chat provider known: the sentence about it is left out
+                shown = {}
+                ImageGenerator.askProvider(nil, { "openai" }, plugin, function() end, {})
+                TestRunner:assertEquals(shown[1].title, SAVED .. "\n\nMake images with:")
+            end)
+            UIManager.show = real_show
+            if not ok then error(err, 0) end
+        end)
+    end)
+    -- A stand-in for the box a model ID is typed in
+    local function withBoxes(fn)
+        local UIManager = require("ui/uimanager")
+        local real_show, real_input = UIManager.show, package.loaded["ui/widget/inputdialog"]
+        local boxes, shown = {}, {}
+        package.loaded["ui/widget/inputdialog"] = {
+            new = function(_self, o)
+                o.typed = o.input
+                o.getInputText = function(self_d) return self_d.typed end
+                o.onShowKeyboard = function() end
+                boxes[#boxes + 1] = o
+                return o
+            end,
+        }
+        UIManager.show = function(_self, w) shown[#shown + 1] = w end
+        local ok, err = pcall(fn, boxes, shown)
+        UIManager.show, package.loaded["ui/widget/inputdialog"] = real_show, real_input
+        if not ok then error(err, 0) end
+    end
+    TestRunner:test("the question's Another provider…: the reader's other providers, a close comes back, a pick goes on with its model", function()
+        local real_generate = ImageGenerator.generate
+        local reran
+        ImageGenerator.generate = function(word, config) reran = { word = word, config = config } end
+        local ok, err = pcall(withBoxes, function(boxes, shown)
+            withApikeys({ openai = "sk-real-key", deepseek = "ds-real-key" }, function()
+                local features = {}
+                local plugin = pluginWith(features)
+                plugin.getProviderDisplayName = named
+                local lists = {}
+                plugin.showQuickSettingsPopup = function(_self, title, items, close_on_select, on_close)
+                    lists[#lists + 1] = { title = title, items = items, close_on_select = close_on_select, on_close = on_close }
+                end
+                local config = { provider = "ollama", features = {} }
+                ImageGenerator._generateImpl("a castle", config, plugin.settings, nil, { plugin = plugin })
+                local dialog = shown[1]
+                TestRunner:assertEquals(#dialog.buttons, 3)
+                TestRunner:assertEquals(dialog.buttons[1][1].text, "OpenAI")
+                TestRunner:assertEquals(dialog.buttons[2][1].text, "Another provider…", "the Provider list's own last row")
+                TestRunner:assertEquals(dialog.buttons[3][1].text, "Cancel")
+                dialog.buttons[2][1].callback()
+                TestRunner:assertEquals(lists[1].title, "Your other providers (not tested for images):")
+                local texts = {}
+                for _i, it in ipairs(lists[1].items) do texts[#texts + 1] = it.text end
+                TestRunner:assertEquals(table.concat(texts, " | "), "DeepSeek | Ollama | Add custom provider...",
+                    "the chat provider itself is among them")
+                -- closed without a pick: the question again, nothing saved, nothing run
+                lists[1].on_close()
+                TestRunner:assertEquals(#shown, 2)
+                TestRunner:assertEquals(shown[2].title, dialog.title)
+                TestRunner:assertEquals(features.image_gen_provider, nil)
+                TestRunner:assertEquals(reran, nil)
+                -- Ollama and its model typed: saved, and the run goes on with both
+                shown[2].buttons[2][1].callback()
+                lists[2].items[2].callback()
+                TestRunner:assertEquals(features.image_gen_provider, "ollama")
+                TestRunner:assertEquals(reran, nil, "the run waits for the box")
+                boxes[1].typed = "x/z-image-turbo"
+                boxes[1].buttons[1][2].callback()  -- Save
+                TestRunner:assertEquals(features.image_gen_model_ollama, "x/z-image-turbo")
+                TestRunner:assertEquals(reran and reran.word, "a castle", "the run goes on")
+                TestRunner:assertEquals(config.features.image_gen_provider, "ollama", "with the provider")
+                TestRunner:assertEquals(config.features.image_gen_model_ollama, "x/z-image-turbo", "and the model typed for it")
+                TestRunner:assertEquals(ImageGenerator.effectiveProvider(config.features, "ollama", plugin.settings), "ollama")
+            end)
+        end)
+        ImageGenerator.generate = real_generate
+        if not ok then error(err, 0) end
+    end)
+    TestRunner:test("providerFirst: a provider picked under the question's Another provider… opens the popup", function()
+        withBoxes(function(boxes, shown)
+            withApikeys({ gemini = "gm-real-key" }, function()
+                local features = { provider = "deepseek", image_gen_model_ollama = "x/flux2-klein" }
+                local plugin = pluginWith(features)
+                plugin.getProviderDisplayName = named
+                local list
+                plugin.showQuickSettingsPopup = function(_self, title, items) list = { title = title, items = items } end
+                local ready = 0
+                ImageGenerator.providerFirst(plugin, function() ready = ready + 1 end)
+                TestRunner:assertEquals(ready, 0, "asked first")
+                TestRunner:assert(shown[1].title:find("DeepSeek is not one of the image providers KOAssistant knows.", 1, true),
+                    shown[1].title)
+                shown[1].buttons[2][1].callback()  -- Another provider…
+                TestRunner:assertEquals(list.items[1].text, "Ollama", "DeepSeek has no key here")
+                list.items[1].callback()
+                TestRunner:assertEquals(#boxes, 0, "a model is stored for it: no box")
+                TestRunner:assertEquals(features.image_gen_provider, "ollama")
+                TestRunner:assertEquals(ready, 1, "the popup opens")
+            end)
+        end)
+    end)
+    TestRunner:test("Add custom provider... under Another provider…: a server added there is the pick, unless images cannot be asked at it", function()
+        local ImageOptionsB = require("koassistant.images.image_options")
+        withBoxes(function(boxes, shown)
+            withApikeys({}, function()
+                local features = {}
+                local plugin = pluginWith(features)
+                local dialog_args
+                plugin.showAddCustomProviderDialog = function(_self, preset, on_change, on_cancel)
+                    dialog_args = { preset = preset, on_change = on_change, on_cancel = on_cancel }
+                end
+                local after, back = 0, 0
+                local items = ImageOptionsB.otherItems(plugin, function() after = after + 1 end, function() back = back + 1 end)
+                local add = items[#items]
+                TestRunner:assertEquals(add.text, "Add custom provider...")
+                TestRunner:assertEquals(add.opens_dialog, true, "the popup's list closes for the dialog")
+                TestRunner:assertEquals(add.checked_func, nil, "no choice: a row that leads on")
+                add.callback()
+                TestRunner:assertEquals(dialog_args.preset, nil, "the model menu's own dialog, empty")
+                -- cancelled: back to the list it was opened from, nothing picked
+                dialog_args.on_cancel()
+                TestRunner:assertEquals(back, 1)
+                TestRunner:assertEquals(features.image_gen_provider, nil)
+                -- a server with an OpenAI-style address: it is the pick, and its model is asked for
+                features.custom_providers = { { id = "custom_draw", name = "Draw Box", base_url = "http://10.0.0.5:8080/v1",
+                    api_key_required = true } }
+                dialog_args.on_change("custom_draw")
+                TestRunner:assertEquals(features.image_gen_provider, "custom_draw")
+                TestRunner:assertEquals(#boxes, 1)
+                TestRunner:assertEquals(boxes[1].description,
+                    "The image model's ID, as Draw Box names it. Cancel leaves it to the server's own default.")
+                TestRunner:assertEquals(after, 0, "the pick is done once the box has closed")
+                boxes[1].buttons[1][1].callback()  -- Cancel: the server's own model
+                TestRunner:assertEquals(after, 1)
+                TestRunner:assertEquals(back, 1)
+                TestRunner:assertEquals(ImageGenerator.providerOptionText(features, features.image_gen_provider, plugin), "Draw Box")
+                -- an address images cannot be asked at: added, said, not picked
+                features.image_gen_provider = "openai"
+                features.custom_providers[2] = { id = "custom_odd", name = "Odd Box", base_url = "http://10.0.0.6:11434/api/generate" }
+                dialog_args.on_change("custom_odd")
+                TestRunner:assertEquals(features.image_gen_provider, "openai", "not picked")
+                TestRunner:assert(shown[#shown].text:find("Odd Box was added, but it cannot be used for images.", 1, true),
+                    shown[#shown].text)
+                TestRunner:assertEquals(back, 2, "the list again, under the notice")
+                TestRunner:assertEquals(after, 1)
+                -- the Settings menu's level: no list to come back to, the menu drawn again after the pick
+                local drawn = 0
+                local menu = { updateItems = function() drawn = drawn + 1 end }
+                features.image_gen_model_custom_draw = "sdxl"
+                local level = ImageOptionsB.otherItems(plugin)
+                level[#level].callback(menu)
+                dialog_args.on_change("custom_draw")
+                TestRunner:assertEquals(features.image_gen_provider, "custom_draw")
+                TestRunner:assertEquals(#boxes, 1, "its model is stored: no box")
+                TestRunner:assertEquals(drawn, 1)
+                TestRunner:assertEquals(dialog_args.on_cancel, nil)
+            end)
+        end)
+    end)
+
+    print("  [A book's own style (Book Settings → Image style, #132)]")
+    do
+        local unpack_ = table.unpack or unpack
+        -- The styles the books have, where the generator reads them: a listed
+        -- style's value, or "custom" with the reader's words. The books have
+        -- no X-Ray and no privacy values of their own
+        local function withBookStyles(styles, fn)
+            local Gates = require("koassistant.request.privacy_gates")
+            local real, real_ac, real_overrides = ImageGenerator.bookStyle,
+                package.loaded["koassistant.artifacts.action_cache"], Gates.bookOverrides
+            ImageGenerator.bookStyle = function(path)
+                local s = path and styles[path]
+                if not s then return nil end
+                return s[1], s[2]
+            end
+            package.loaded["koassistant.artifacts.action_cache"] = { parsedXrayFor = function() return nil end }
+            Gates.bookOverrides = function() return {} end
+            local ok, err = pcall(fn)
+            ImageGenerator.bookStyle = real
+            package.loaded["koassistant.artifacts.action_cache"], Gates.bookOverrides = real_ac, real_overrides
+            if not ok then error(err, 0) end
+        end
+        local BOOK = { file = "/books/b.epub", title = "B" }
+        -- Books that are on the device (a picture's book can be gone): real
+        -- files, removed whatever the test's outcome
+        local function withBookFiles(n, fn)
+            local files = {}
+            for i = 1, n do
+                files[i] = os.tmpname()
+                local f = assert(io.open(files[i], "w"))
+                f:write("book")
+                f:close()
+            end
+            local ok, err = pcall(fn, unpack_(files))
+            for _idx, f in ipairs(files) do os.remove(f) end
+            if not ok then error(err, 0) end
+        end
+        TestRunner:test("bookStyle: the book's settings by its path; nil without a book, for a book that is gone, or when they cannot be read", function()
+            withBookFiles(3, function(book, other, broken)
+                local BookSettings = require("koassistant.books.book_settings")
+                local saved_ds, saved_of = package.loaded["koassistant.storage.doc_settings"], BookSettings.imageStyleOf
+                local seen
+                package.loaded["koassistant.storage.doc_settings"] = {
+                    resolve = function(path, ui)
+                        seen = { path = path, ui = ui }
+                        if path == broken then error("no sidecar") end
+                        return { path = path }
+                    end,
+                }
+                BookSettings.imageStyleOf = function(ds)
+                    if ds and ds.path == book then return "custom", "an etching" end
+                    return nil
+                end
+                local ok, err = pcall(function()
+                    local style, words = ImageGenerator.bookStyle(book, "the ui")
+                    TestRunner:assertEquals(style, "custom")
+                    TestRunner:assertEquals(words, "an etching")
+                    TestRunner:assertEquals(seen.path, book)
+                    TestRunner:assertEquals(seen.ui, "the ui", "the reader's instance, for the open book's live settings")
+                    TestRunner:assertEquals(ImageGenerator.bookStyle(other), nil, "a book without one")
+                    seen = nil
+                    TestRunner:assertEquals(ImageGenerator.bookStyle(nil), nil)
+                    TestRunner:assertEquals(ImageGenerator.bookStyle(""), nil)
+                    TestRunner:assertEquals(ImageGenerator.bookStyle(book .. ".gone"), nil, "a book no longer there")
+                    TestRunner:assertEquals(seen, nil, "no book on the device: nothing is resolved")
+                    TestRunner:assertEquals(ImageGenerator.bookStyle(broken), nil,
+                        "settings that cannot be read leave the Style setting in effect")
+                end)
+                package.loaded["koassistant.storage.doc_settings"], BookSettings.imageStyleOf = saved_ds, saved_of
+                if not ok then error(err, 0) end
+            end)
+        end)
+        TestRunner:test("withBookStyle: the run's own copy carries the book's style as the Style settings; the shared features do not", function()
+            withBookStyles({ ["/books/b.epub"] = { "custom", "an etching" }, ["/books/w.epub"] = { "woodcut" } }, function()
+                local shared = { image_gen_style = "ink", image_gen_style_custom = "a poster", _data_once = { book_text = true } }
+                local run = ImageGenerator.withBookStyle(shared, "/books/b.epub")
+                TestRunner:assertEquals(run.image_gen_style, "custom")
+                TestRunner:assertEquals(run.image_gen_style_custom, "an etching", "the book's own words")
+                TestRunner:assertEquals(run._data_once, nil, "an earlier run's Allow once is not copied")
+                TestRunner:assertEquals(shared.image_gen_style, "ink", "nothing lands on the shared features")
+                TestRunner:assertEquals(shared.image_gen_style_custom, "a poster")
+                TestRunner:assert(shared._data_once ~= nil)
+                run = ImageGenerator.withBookStyle(shared, "/books/w.epub")
+                TestRunner:assertEquals(run.image_gen_style, "woodcut", "a listed style, by its value")
+                TestRunner:assertEquals(require("koassistant.images.prompt_writer").styleText(run), "a woodcut print")
+                TestRunner:assertEquals(ImageGenerator.withBookStyle(shared, "/books/other.epub").image_gen_style, "ink",
+                    "a book without one: the Style setting")
+                TestRunner:assertEquals(ImageGenerator.withBookStyle(shared, nil).image_gen_style, "ink",
+                    "a picture without a book")
+                TestRunner:assertEquals(next(ImageGenerator.withBookStyle(nil, nil)), nil, "no features: an empty copy")
+            end)
+        end)
+        TestRunner:test("writer off: the book's style is the framed prompt's style line, the Style setting is not", function()
+            withApikeys({ openai = "sk-real-key" }, function()
+                withBookStyles({ ["/books/b.epub"] = { "custom", "a 1970s science-fiction paperback painting" },
+                        ["/books/w.epub"] = { "woodcut" } }, function()
+                    withRun("unused", function(cap)
+                        ImageGenerator._askAndRun("openai", "Mara ran.", config({ image_gen_writer = false,
+                            image_gen_style = "ink" }), mockSettings({}), BOOK, {})
+                        TestRunner:assertEquals(cap.image.prompt,
+                            "Mara ran.\n\nStyle: a 1970s science-fiction paperback painting.")
+                    end)
+                    withRun("unused", function(cap)
+                        ImageGenerator._askAndRun("openai", "Mara ran.", config({ image_gen_writer = false,
+                            image_gen_style = "ink" }), mockSettings({}), { file = "/books/w.epub" }, {})
+                        TestRunner:assertEquals(cap.image.prompt, "Mara ran.\n\nStyle: a woodcut print.",
+                            "a listed style of the book's")
+                    end)
+                    -- another book, and a picture without a book: the Style setting
+                    withRun("unused", function(cap)
+                        ImageGenerator._askAndRun("openai", "Mara ran.", config({ image_gen_writer = false,
+                            image_gen_style = "ink" }), mockSettings({}), { file = "/books/other.epub" }, {})
+                        TestRunner:assertEquals(cap.image.prompt, "Mara ran.\n\nStyle: an ink drawing.")
+                    end)
+                    withRun("unused", function(cap)
+                        ImageGenerator._askAndRun("openai", "Mara ran.", config({ image_gen_writer = false,
+                            image_gen_style = "ink" }), mockSettings({}), nil, {})
+                        TestRunner:assertEquals(cap.image.prompt, "Mara ran.\n\nStyle: an ink drawing.")
+                    end)
+                end)
+            end)
+        end)
+        TestRunner:test("writer on: the book's style is the material's <style>, and a listed style brings its rule", function()
+            withApikeys({ openai = "sk-real-key" }, function()
+                withBookStyles({ ["/books/b.epub"] = { "custom", "an etching <fine lines>" },
+                        ["/books/s.epub"] = { "storyboard" } }, function()
+                    withRun("A girl on black rocks.", function(cap)
+                        local features = { image_gen_style = "watercolor" }
+                        ImageGenerator._askAndRun("openai", "Mara ran.", config(features), mockSettings({}), BOOK, {})
+                        local material = cap.writer.messages[#cap.writer.messages].content
+                        TestRunner:assert(material:find("<style>an etching &lt;fine lines&gt;</style>", 1, true), material)
+                        TestRunner:assert(not material:find("watercolor", 1, true), "the Style setting stays out")
+                        TestRunner:assertEquals(features.image_gen_style, "watercolor", "the saved features are not touched")
+                        TestRunner:assertEquals(features.image_gen_style_custom, nil)
+                    end)
+                    -- a book set to Storyboard: the writer gets the style's own rule,
+                    -- as it does under the Style setting
+                    withRun("First panel: a girl on black rocks.", function(cap)
+                        ImageGenerator._askAndRun("openai", "Mara ran.", config({ image_gen_style = "watercolor" }),
+                            mockSettings({}), { file = "/books/s.epub" }, {})
+                        TestRunner:assert(cap.writer.cfg.system.text:find("The style is a storyboard", 1, true),
+                            "the storyboard rule is in the writer's instructions")
+                        local material = cap.writer.messages[#cap.writer.messages].content
+                        TestRunner:assert(material:find("<style>a wordless storyboard", 1, true), material)
+                    end)
+                end)
+            end)
+        end)
+        TestRunner:test("a new picture of the book is recorded in the book's style, written or framed", function()
+            withApikeys({ openai = "sk-real-key" }, function()
+                withBookStyles({ ["/books/b.epub"] = { "custom", "an etching" } }, function()
+                    for _idx, writer in ipairs({ false, true }) do
+                        withTransport({ writer = function() return "Mara on the rocks." end,
+                            respond = function() return 200, PICTURE end }, function(cap)
+                            ImageGenerator._askAndRun("openai", "Mara ran.", config({ image_gen_writer = writer,
+                                image_gen_style = "ink" }), mockSettings({}), BOOK, {})
+                            cap.step()
+                            TestRunner:assert(cap.saved, "the picture is saved")
+                            TestRunner:assertEquals(cap.saved.meta.style, "an etching",
+                                "the style Regenerate compares with (writer " .. tostring(writer) .. ")")
+                            TestRunner:assertEquals(cap.saved.meta.written, writer)
+                        end)
+                    end
+                end)
+            end)
+        end)
+        TestRunner:test("Regenerate restyles a book's picture to the book's style", function()
+            withApikeys({ openai = "sk-real-key" }, function()
+                withBookStyles({ ["/books/b.epub"] = { "custom", "an etching" } }, function()
+                    -- a framed prompt of the book, drawn in ink before the book had a style
+                    withRun("unused", function(cap)
+                        local prompt = "Mara ran.\n\nStyle: an ink drawing."
+                        ImageGenerator._regenerateImpl({ name = "x.jpg", prompt = prompt,
+                            entry = { prompt = prompt, kinds = {}, style = "an ink drawing", written = false,
+                                book_file = "/books/b.epub" } },
+                            config({ image_gen_provider = "openai", image_gen_style = "ink" }), mockSettings({}))
+                        TestRunner:assertEquals(cap.writer, nil, "a framed prompt: no request")
+                        TestRunner:assertEquals(cap.image.prompt, "Mara ran.\n\nStyle: an etching.")
+                    end)
+                    -- drawn in the book's style already: as it stands
+                    withRun("unused", function(cap)
+                        local prompt = "Mara ran.\n\nStyle: an etching."
+                        ImageGenerator._regenerateImpl({ name = "x.jpg", prompt = prompt,
+                            entry = { prompt = prompt, kinds = {}, style = "an etching", written = false,
+                                book_file = "/books/b.epub" } },
+                            config({ image_gen_provider = "openai", image_gen_style = "ink" }), mockSettings({}))
+                        TestRunner:assertEquals(cap.image.prompt, prompt)
+                    end)
+                    -- a written prompt: the writer restyles it to the book's style
+                    withRun("Mara on the rocks, etched.", function(cap)
+                        local prompt = "Mara on the rocks. The picture contains no text, letters, titles or captions."
+                        ImageGenerator._regenerateImpl({ name = "x.jpg", prompt = prompt,
+                            entry = { prompt = prompt, kinds = {}, style = "a watercolor painting", written = true,
+                                book_file = "/books/b.epub" } },
+                            config({ image_gen_provider = "openai", image_gen_style = "watercolor" }), mockSettings({}))
+                        TestRunner:assert(cap.writer, "the writer is asked")
+                        TestRunner:assert(cap.writer.cfg.system.text:find("drawn as an etching.", 1, true),
+                            cap.writer.cfg.system.text)
+                    end)
+                    -- a picture of another book keeps the Style setting
+                    withRun("unused", function(cap)
+                        local prompt = "Mara ran.\n\nStyle: an ink drawing."
+                        ImageGenerator._regenerateImpl({ name = "x.jpg", prompt = prompt,
+                            entry = { prompt = prompt, kinds = {}, style = "an ink drawing", written = false,
+                                book_file = "/books/other.epub" } },
+                            config({ image_gen_provider = "openai", image_gen_style = "ink" }), mockSettings({}))
+                        TestRunner:assertEquals(cap.image.prompt, prompt)
+                    end)
+                end)
+            end)
+        end)
+        TestRunner:test("the picture popup: one Style button, which names the book's style and opens the For this book / Global list", function()
+            local features = { image_gen_provider = "openai", image_gen_style = "ink" }
+            local lists = 0
+            local plugin = {
+                settings = { data = { features = features }, flush = function() end,
+                    readSetting = function(_self, k) return k == "features" and features or nil end },
+                updateConfigFromSettings = function() end,
+                imageStyleItems = function()
+                    return { { text = "Ink drawing", checked_func = function() return true end, callback = function() end } }
+                end,
+                showQuickSettingsPopup = function() lists = lists + 1 end,
+            }
+            local function rowsBy(spec, rebuild)
+                local ids, by = {}, {}
+                for _idx, r in ipairs(ImageOptions.rows(plugin, spec, rebuild or function() end)) do
+                    ids[#ids + 1] = r.id
+                    by[r.id] = r
+                end
+                return table.concat(ids, ","), by
+            end
+            withBookFiles(1, function(book)
+                withApikeys({ openai = "sk-real-key" }, function()
+                    local styles = {}
+                    withBookStyles(styles, function()
+                        local BookSettings = require("koassistant.books.book_settings")
+                        local real, opened, rebuilt = BookSettings.showImageStylePicker, nil, 0
+                        BookSettings.showImageStylePicker = function(o) opened = o end
+                        local ok, err = pcall(function()
+                            -- a picture without a book: the Style setting's own list
+                            local ids, by = rowsBy({ writer = true, note = true, state = {} })
+                            TestRunner:assertEquals(ids, "picture,style,look,drawn")
+                            TestRunner:assertEquals(by.style.items[2].text, "Style: Ink drawing ▾")
+                            by.style.items[2].callback()
+                            TestRunner:assertEquals(lists, 1, "the setting's list")
+                            TestRunner:assertEquals(opened, nil)
+                            -- a book that follows the Style setting: the same rows, the same words
+                            ids, by = rowsBy({ writer = true, note = true, state = {}, book = book, ui = "the ui" },
+                                function() rebuilt = rebuilt + 1 end)
+                            TestRunner:assertEquals(ids, "picture,style,look,drawn", "no row more: the popup keeps its height")
+                            TestRunner:assertEquals(by.style.items[2].text, "Style: Ink drawing ▾")
+                            TestRunner:assert(by.style.items[2].enabled ~= false, "never grayed")
+                            -- its button opens the list every per-book setting has; closing it rebuilds the popup
+                            by.style.items[2].callback()
+                            TestRunner:assertEquals(lists, 1, "not the setting's own list")
+                            TestRunner:assertEquals(opened.document_path, book)
+                            TestRunner:assertEquals(opened.ui, "the ui")
+                            TestRunner:assertEquals(opened.plugin, plugin)
+                            TestRunner:assertEquals(opened.target_override, nil,
+                                "the engine picks the tab: Global until the book has a style of its own")
+                            opened.on_close()
+                            TestRunner:assertEquals(rebuilt, 1)
+                            -- a book with a listed style of its own
+                            styles[book] = { "woodcut" }
+                            ids, by = rowsBy({ writer = true, note = true, state = {}, book = book })
+                            TestRunner:assertEquals(by.style.items[2].text, "Style: Woodcut (book) ▾")
+                            TestRunner:assert(by.style.items[2].enabled ~= false)
+                            -- with words of its own: their start, still marked
+                            styles[book] = { "custom", "a 1970s science-fiction paperback painting, airbrushed" }
+                            ids, by = rowsBy({ writer = true, note = true, state = {}, book = book })
+                            TestRunner:assertEquals(by.style.items[2].text, "Style: a 1970s scien… (book) ▾")
+                            -- with the row to itself (a gallery picture's popup) there is room for more
+                            ids, by = rowsBy({ state = {}, book = book })
+                            TestRunner:assertEquals(ids, "style,look,drawn")
+                            TestRunner:assertEquals(by.style.items[1].text,
+                                "Style: a 1970s science-fiction paperback painti… (book) ▾")
+                            -- a gallery picture whose book is gone: the Style setting, and its list
+                            opened = nil
+                            ids, by = rowsBy({ state = {}, book = book .. ".gone" })
+                            TestRunner:assertEquals(ids, "style,look,drawn")
+                            TestRunner:assertEquals(by.style.items[1].text, "Style: Ink drawing ▾")
+                            by.style.items[1].callback()
+                            TestRunner:assertEquals(lists, 2)
+                            TestRunner:assertEquals(opened, nil, "no picker that would write beside a file that is gone")
+                        end)
+                        BookSettings.showImageStylePicker = real
+                        if not ok then error(err, 0) end
+                    end)
+                end)
+            end)
+        end)
+        TestRunner:test("askStyle: one box for the Style's Custom…, for all books, a book or a group", function()
+            local ID = package.loaded["ui/widget/inputdialog"]
+            local real_new, box = ID.new, nil
+            ID.new = function(_self, o)
+                o.typed = o.input
+                function o:getInputText() return self.typed end
+                function o:onShowKeyboard() end
+                box = o
+                return o
+            end
+            local ok, err = pcall(function()
+                local saved, cancelled = nil, 0
+                local function ask(scope, current)
+                    ImageOptions.askStyle({ scope = scope, current = current,
+                        on_save = function(text) saved = text end,
+                        on_cancel = function() cancelled = cancelled + 1 end })
+                end
+                ask(nil, "a poster")
+                TestRunner:assertEquals(box.title, "Custom style")
+                TestRunner:assertEquals(box.input, "a poster", "it opens with the words in use")
+                box.typed = "  a 1920s\ntravel   poster "
+                box.buttons[1][2].callback()
+                TestRunner:assertEquals(saved, "a 1920s travel poster", "one line, trimmed")
+                ask("book")
+                TestRunner:assertEquals(box.title, "Custom style (this book)")
+                TestRunner:assertEquals(box.input, "")
+                box.buttons[1][1].callback()
+                TestRunner:assertEquals(cancelled, 1, "Cancel")
+                ask("group")
+                TestRunner:assertEquals(box.title, "Custom style (this group)")
+                box.typed = "   "
+                saved = nil
+                box.buttons[1][2].callback()
+                TestRunner:assertEquals(saved, nil, "an empty box saves nothing")
+                TestRunner:assertEquals(cancelled, 2, "and counts as a Cancel")
+            end)
+            ID.new = real_new
+            if not ok then error(err, 0) end
+        end)
+    end
+
+    print("  [Replicate: an image provider only]")
+    local ReplicateModels = require("koassistant.images.replicate_models")
+    local R8 = "r8_real_token"
+    -- the shape of a link Replicate answered with on 2026-12-06: a presigned
+    -- Cloudflare R2 address whose query is its signature (%2F and all)
+    local R2_LINK = "https://ai-gateway-outputs.0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
+        .. "/provider-outputs/6f1c2a4e-9b7d-4c3e-8a21-5d0e7f9b1c23/0b8e3d7a-2f4c-4e1b-9a6d-7c5e2b1f8d04-out-0.png"
+        .. "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=0a1b2c3d4e5f60718293a4b5c6d7e8f9%2F20261206%2Fauto"
+        .. "%2Fs3%2Faws4_request&X-Amz-Date=20261206T134512Z&X-Amz-Expires=3600"
+        .. "&X-Amz-Signature=9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0&X-Amz-SignedHeaders=host"
+        .. "&x-id=GetObject"
+    -- a prediction as Replicate answers it (the fields this code reads)
+    local function prediction(status, extra)
+        local p = { id = "abc123", status = status, error = require("json").null }
+        for k, v in pairs(extra or {}) do p[k] = v end
+        return require("json").encode(p)
+    end
+    -- KOReader's json gives JSON null as a truthy value; dkjson does so when asked
+    local function withNullSentinel(fn)
+        local J = require("json")
+        local real = J.decode
+        J.decode = function(s, pos) return real(s, pos, J.null) end
+        local ok, err = pcall(fn)
+        J.decode = real
+        if not ok then error(err, 0) end
+    end
+    TestRunner:test("Replicate's list: short, plain data, the default first", function()
+        local ids = ModelLists.getImageModels("replicate")
+        TestRunner:assert(#ids >= 4 and #ids <= 7, "four to seven models")
+        TestRunner:assertEquals(ModelLists.getDefaultImageModel("replicate"), "black-forest-labs/flux-schnell")
+        for i, m in ipairs(ReplicateModels) do
+            TestRunner:assertEquals(ids[i], m.id, "the list is the data module's, in its order")
+            TestRunner:assert(ImageGenerator.replicateModelId(m.id), m.id .. " is owner/name")
+            TestRunner:assert(type(m.name) == "string" and m.name ~= "", m.id .. " has a name")
+            TestRunner:assert(type(m.ratios) == "table" and #m.ratios > 0, m.id .. " has ratios")
+            for _j, ratio in ipairs(m.ratios) do
+                TestRunner:assert(ratio:match("^%d+%.?%d*:%d+%.?%d*$"), m.id .. ": " .. ratio .. " is a ratio")
+            end
+            for _j, setting in ipairs({ "draft", "standard", "best" }) do
+                TestRunner:assert(m.detail == nil or type(m.detail[setting]) == "table", m.id .. " maps every Detail")
+            end
+            TestRunner:assertEquals(ImageGenerator.replicateModel(m.id), m)
+        end
+        TestRunner:assertEquals(ImageGenerator.replicateModel("google/imagen-4-ultra"), nil, "gone from Replicate: not listed")
+    end)
+    TestRunner:test("A listed Replicate model is named by its name, every other model by its ID (B884)", function()
+        TestRunner:assertEquals(ImageGenerator.modelName("replicate", "black-forest-labs/flux-schnell"), "FLUX Schnell")
+        TestRunner:assertEquals(ImageGenerator.modelName("replicate", "prunaai/p-image"), "prunaai/p-image",
+            "a typed model ID stays as typed")
+        TestRunner:assertEquals(ImageGenerator.modelName("openrouter", "black-forest-labs/flux-3-1-image"),
+            "black-forest-labs/flux-3-1-image", "only Replicate's list has names")
+        TestRunner:assertEquals(ImageGenerator.modelName("replicate", nil), nil)
+    end)
+    TestRunner:test("Replicate is no chat provider: not among the providers, the wizard's keys or Follow main provider", function()
+        for _idx, p in ipairs(ModelLists.getAllProviders()) do
+            TestRunner:assert(p ~= "replicate" and p ~= "_image_only", p .. " leaked into getAllProviders")
+        end
+        TestRunner:assertEquals(ModelLists.isImageOnly("replicate"), true)
+        TestRunner:assertEquals(ModelLists.isImageOnly("openrouter"), false)
+        TestRunner:assertEquals(table.concat(ModelLists.getImageOnlyProviders(), ","), "replicate")
+        local SetupWizard = require("koassistant.ui.setup_wizard")
+        local function placeholder(k) return k:find("YOUR_", 1, true) ~= nil end
+        TestRunner:assertEquals(#SetupWizard.keyedProviders({ replicate = R8 }, { replicate = R8 }, false, placeholder), 0,
+            "a Replicate token connects no chat provider")
+        TestRunner:assertEquals(table.concat(SetupWizard.keyedProviders({ replicate = R8, gemini = "gm" }, nil, false,
+            placeholder), ","), "gemini")
+        withApikeys({ replicate = R8 }, function()
+            local settings = mockSettings({})
+            local p, reason = ImageGenerator.effectiveProvider({}, "anthropic", settings)
+            TestRunner:assertEquals(p, nil, "Follow main provider never lands on Replicate")
+            TestRunner:assertEquals(reason, "no_endpoint")
+        end)
+    end)
+    TestRunner:test("Replicate draws when picked and keyed; its token is read like the others'", function()
+        withApikeys({}, function()
+            local p, reason = ImageGenerator.effectiveProvider({ image_gen_provider = "replicate" }, "anthropic", mockSettings({}))
+            TestRunner:assertEquals(p, nil)
+            TestRunner:assertEquals(reason, "no_key")
+            TestRunner:assertEquals(#ImageGenerator.keyedProviders(mockSettings({})), 0)
+            local gui = mockSettings({ api_keys = { replicate = R8 } })
+            TestRunner:assertEquals(ImageGenerator.effectiveProvider({ image_gen_provider = "replicate" }, "anthropic", gui),
+                "replicate", "a key entered in Settings")
+        end)
+        withApikeys({ replicate = R8, gemini = "gm-real-key" }, function()
+            local settings = mockSettings({})
+            TestRunner:assertEquals(ImageGenerator.effectiveProvider({ image_gen_provider = "replicate" }, "anthropic", settings),
+                "replicate", "a key in apikeys.lua")
+            TestRunner:assertEquals(table.concat(ImageGenerator.keyedProviders(settings), ","), "gemini,replicate",
+                "offered by the first tap's question, last in the settings' order")
+            TestRunner:assertEquals(ImageGenerator.providerName("replicate"), "Replicate")
+        end)
+        withApikeys({ replicate = "YOUR_REPLICATE_API_KEY" }, function()
+            TestRunner:assertEquals(#ImageGenerator.keyedProviders(mockSettings({})), 0, "the sample's placeholder is no key")
+        end)
+    end)
+    TestRunner:test("Replicate: the request per listed model, its headers, Shape and Detail", function()
+        local function req(model, features, screen)
+            return ImageGenerator.buildRequest("replicate", model, "p", features or {}, screen or SCREEN)
+        end
+        local r = req("black-forest-labs/flux-schnell")
+        TestRunner:assertEquals(r.url, "https://api.replicate.com/v1/models/black-forest-labs/flux-schnell/predictions")
+        TestRunner:assertEquals(r.key_header, "Authorization")
+        TestRunner:assertEquals(r.headers.Prefer, "wait=60")
+        TestRunner:assertEquals(r.headers["Cancel-After"], "180s", "Replicate ends it when the wait here would")
+        TestRunner:assertEquals(r.body.input.prompt, "p")
+        TestRunner:assertEquals(r.body.input.aspect_ratio, "3:4", "Fit my screen: the nearest it takes")
+        TestRunner:assertEquals(r.body.input.output_format, "png")
+        TestRunner:assertEquals(r.body.input.num_outputs, 1, "one picture")
+        TestRunner:assertEquals(r.body.input.disable_safety_checker, nil, "never sent")
+        TestRunner:assertEquals(r.body.prompt, nil, "everything goes under input")
+        local count = 0
+        for _k in pairs(req("black-forest-labs/flux-schnell", { image_gen_detail = "best" }).body.input) do count = count + 1 end
+        TestRunner:assertEquals(count, 4, "Schnell: the prompt, the ratio, the format, one picture; no Detail")
+        TestRunner:assertEquals(ImageGenerator.pictureFacts("replicate", "black-forest-labs/flux-schnell").detail, false)
+        -- Detail as each entry maps it
+        local function input(model, detail, shape, screen)
+            return req(model, { image_gen_detail = detail, image_gen_shape = shape }, screen).body.input
+        end
+        TestRunner:assertEquals(input("google/nano-banana-2.1", "draft").resolution, "1K")
+        TestRunner:assertEquals(input("google/nano-banana-2.1", "standard").resolution, "1K")
+        TestRunner:assertEquals(input("google/nano-banana-2.1", "best").resolution, "2K")
+        TestRunner:assertEquals(input("google/nano-banana-2.1", "bogus").resolution, "1K", "an unknown value reads as Draft")
+        TestRunner:assertEquals(input("google/nano-banana-2.1", nil, nil, { w = 400, h = 3200 }).aspect_ratio, "1:8",
+            "a very tall screen: its tallest")
+        TestRunner:assertEquals(input("black-forest-labs/flux-2-pro", "draft").resolution, "1 MP")
+        TestRunner:assertEquals(input("black-forest-labs/flux-2-pro", "best").resolution, "2 MP")
+        TestRunner:assertEquals(input("black-forest-labs/flux-2-pro", nil, nil, { w = 1000, h = 1250 }).aspect_ratio, "4:5")
+        TestRunner:assertEquals(input("bytedance/seedream-5-lite", "draft").size, "2K")
+        TestRunner:assertEquals(input("bytedance/seedream-5-lite", "best").size, "3K")
+        TestRunner:assertEquals(input("bytedance/seedream-5-lite").max_images, 1, "one picture")
+        TestRunner:assertEquals(input("bytedance/seedream-5-lite").output_format, "png")
+        local flare = "openai/gpt-image-2.6-flare"
+        TestRunner:assertEquals(input(flare, "draft").quality, "low")
+        TestRunner:assertEquals(input(flare, "standard").quality, "medium")
+        TestRunner:assertEquals(input(flare, "best").quality, "high")
+        TestRunner:assertEquals(input(flare).number_of_images, 1)
+        TestRunner:assertEquals(input(flare).output_format, "png")
+        TestRunner:assertEquals(input(flare, nil, "landscape").aspect_ratio, "3:2", "a ratio, never one of its exact sizes")
+        TestRunner:assertEquals(ImageGenerator.pictureFacts("replicate", flare).detail, true)
+        local qwen = input("alibaba/qwen-image-3-pro", "best", "square")
+        TestRunner:assertEquals(qwen.aspect_ratio, "1:1")
+        TestRunner:assertEquals(qwen.output_format, nil, "Qwen: it takes no format")
+        TestRunner:assertEquals(input("alibaba/qwen-image-3-pro", nil, nil, { w = 2000, h = 1000 }).aspect_ratio, "2:1")
+        TestRunner:assertEquals(input("google/nano-banana-2.1", nil, "auto").aspect_ratio, nil, "Let the model choose: none")
+        -- the entry's tables are copied, never changed by a request
+        input("google/nano-banana-2.1").output_format = "jpg"
+        input("google/nano-banana-2.1", "best").resolution = "4K"
+        TestRunner:assertEquals(ImageGenerator.replicateModel("google/nano-banana-2.1").input.output_format, "png")
+        TestRunner:assertEquals(ImageGenerator.replicateModel("google/nano-banana-2.1").detail.best.resolution, "2K")
+    end)
+    TestRunner:test("Replicate: a typed model gets the prompt and a conservative ratio; a bad ID builds nothing", function()
+        local r = ImageGenerator.buildRequest("replicate", "prunaai/p-image", "p", { image_gen_detail = "best" }, SCREEN)
+        TestRunner:assertEquals(r.url, "https://api.replicate.com/v1/models/prunaai/p-image/predictions")
+        local count = 0
+        for _k in pairs(r.body.input) do count = count + 1 end
+        TestRunner:assertEquals(count, 2, "the prompt and the ratio, nothing else")
+        TestRunner:assertEquals(r.body.input.aspect_ratio, "3:4")
+        TestRunner:assertEquals(ImageGenerator.buildRequest("replicate", "a/b", "p", {}, { w = 400, h = 3200 }).body.input.aspect_ratio,
+            "9:16", "the tallest of the conservative ratios")
+        TestRunner:assertEquals(ImageGenerator.pictureFacts("replicate", "a/b").detail, false, "Detail is grayed for it")
+        for _idx, bad in ipairs({ "flux", "a/b/c", "../x", "a/../b", "owner/name?x=1", "owner/ name", "/name", "owner/",
+                "https://evil.example/x", "" }) do
+            TestRunner:assertEquals(ImageGenerator.buildRequest("replicate", bad, "p", {}, SCREEN), nil, bad)
+            TestRunner:assertEquals(ImageGenerator.replicateModelId(bad), false, bad)
+        end
+        TestRunner:assertEquals(ImageGenerator.replicateModelId(nil), false)
+        TestRunner:assertEquals(ImageGenerator.replicateModelId("ideogram-ai/ideogram-4.6"), true)
+        TestRunner:assertEquals(ModelLists.resolveImageModel("replicate", "a/b"), "a/b", "a typed pick goes out as typed")
+    end)
+    TestRunner:test("followPrediction: finished at once, then followed to succeeded, failed or canceled", function()
+        local clock, slept, gets
+        local function run(code, body, answers)
+            clock, slept, gets = 1000, {}, {}
+            return ImageGenerator.followPrediction(code, body, function(id)
+                gets[#gets + 1] = id
+                local a = answers[#gets]
+                return a[1], a[2]
+            end, { started = 1000, now = function() return clock end,
+                sleep = function(s) slept[#slept + 1] = s; clock = clock + s end })
+        end
+        local done = prediction("succeeded", { output = "https://replicate.delivery/a.png" })
+        local code, body = run(201, done, {})
+        TestRunner:assertEquals(code, 200, "a 201 (finished within the wait) is the answer, as a 200 for the parent")
+        TestRunner:assertEquals(body, done)
+        TestRunner:assertEquals(#gets, 0, "nothing more to fetch")
+        code, body = run(200, prediction("starting"), { { 200, done } })
+        TestRunner:assertEquals(body, done, "any 2xx is a start, and followed")
+        code, body = run(202, prediction("starting", { output = require("json").null }), {
+            { 200, prediction("starting") }, { 200, done } })
+        TestRunner:assertEquals(code, 200, "a 202 (still starting) is followed")
+        TestRunner:assertEquals(body, done)
+        TestRunner:assertEquals(#gets, 2)
+        code, body = run(202, prediction("starting"), {
+            { 200, prediction("processing") }, { 200, done } })
+        TestRunner:assertEquals(code, 200)
+        TestRunner:assertEquals(body, done)
+        TestRunner:assertEquals(table.concat(gets, ","), "abc123,abc123", "the prediction's own id")
+        TestRunner:assertEquals(table.concat(slept, ","), "2,2", "a look every two seconds")
+        for _idx, final in ipairs({ "failed", "canceled" }) do
+            local last = prediction(final)
+            code, body = run(201, prediction("processing"), { { 200, last } })
+            TestRunner:assertEquals(code, 200, final)
+            TestRunner:assertEquals(body, last, final .. ": handed on for the reader")
+        end
+        code, body = run(422, '{"detail":"Input validation failed"}', {})
+        TestRunner:assertEquals(code, 422, "a refused start goes on as it came")
+        TestRunner:assertEquals(#gets, 0)
+        code, body = run(201, '{"status":"starting","id":"../../x"}', {})
+        TestRunner:assertEquals(code, 200, "an id that cannot go into the address: no look")
+        TestRunner:assertEquals(#gets, 0)
+        code, body = run(nil, "timeout", {})
+        TestRunner:assertEquals(code, nil, "a lost connection on the start goes on as it came")
+    end)
+    TestRunner:test("followPrediction: the limit, and looks that fail", function()
+        local clock, gets
+        local function run(answer)
+            clock, gets = 1000, 0
+            return ImageGenerator.followPrediction(201, prediction("starting"), function()
+                gets = gets + 1
+                -- a broken limit fails here instead of looping for ever
+                if gets > 1000 then error("the prediction was never given up") end
+                return answer(gets)
+            end, { started = 1000, now = function() return clock end,
+                sleep = function(s) clock = clock + s end })
+        end
+        local code, body = run(function() return 200, prediction("processing") end)
+        TestRunner:assertEquals(code, 200)
+        TestRunner:assert(body:find('"processing"', 1, true), "the prediction as it last stood")
+        TestRunner:assert(clock - 1000 <= 180, "given up within the limit: " .. (clock - 1000))
+        TestRunner:assertEquals(gets, 90, "a look every two seconds for three minutes")
+        -- a lost connection, a throttle and a server's fault are looked past
+        local done = prediction("succeeded", { output = { "https://replicate.delivery/a.png" } })
+        code, body = run(function(n)
+            if n == 1 then return nil, "timeout" end
+            if n == 2 then return 429, '{"detail":"Request was throttled. Expected available in 1 second."}' end
+            if n == 3 then return 503, "unavailable" end
+            return 200, done
+        end)
+        TestRunner:assertEquals(code, 200)
+        TestRunner:assertEquals(body, done)
+        -- a refusal of the look ends it
+        code, body = run(function() return 401, '{"detail":"Invalid token"}' end)
+        TestRunner:assertEquals(code, 401)
+        TestRunner:assertEquals(gets, 1)
+        -- looks that fail until the limit: the failure is what is said
+        code, body = run(function() return nil, "network unreachable" end)
+        TestRunner:assertEquals(code, nil)
+        TestRunner:assertEquals(body, "network unreachable")
+    end)
+    TestRunner:test("Replicate's answer: the first picture's https link, wherever it is, or why there is none", function()
+        local function parse(status, extra)
+            return ImageGenerator.parseResponse("replicate", prediction(status, extra))
+        end
+        local r = parse("succeeded", { output = "https://replicate.delivery/xezq/out.png" })
+        TestRunner:assertEquals(r.url, "https://replicate.delivery/xezq/out.png")
+        r = parse("succeeded", { output = { "https://pbxt.replicate.delivery/a.png", "https://replicate.delivery/b.png" } })
+        TestRunner:assertEquals(r.url, "https://pbxt.replicate.delivery/a.png", "an array: the first")
+        local none, msg = parse("succeeded", { output = {} })
+        TestRunner:assertEquals(none, nil)
+        TestRunner:assert(msg:find("without a picture", 1, true), msg)
+        -- the host cannot be named in advance (2026-12-06: the same model
+        -- answered from replicate.delivery and from a presigned R2 link)
+        r = parse("succeeded", { output = { R2_LINK } })
+        TestRunner:assertEquals(r and r.url, R2_LINK, "a presigned link on another host, its query untouched")
+        TestRunner:assert(#R2_LINK > 450, "as long as the live one")
+        for _idx, link in ipairs({ "http://replicate.delivery/a.png", "http://cdn.example.net/out.png",
+                "https://user@replicate.delivery/a.png", "https://user:pw@cdn.example.net/a.png",
+                "https://replicate.delivery?@evil.example/a.png", "https://replicate.delivery /a.png",
+                "https://replicate.delivery/a.png\n", "https://replicate.delivery/a\0.png", "https://replicate.delivery\\@evil.example/a.png",
+                "https:///a.png", "https://", "//replicate.delivery/a.png", "replicate.delivery/a.png",
+                "file:///etc/passwd", "ftp://replicate.delivery/a.png", "HTTPS://replicate.delivery/a.png",
+                "data:image/png;base64,iVBORw0KGgo=" }) do
+            none, msg = parse("succeeded", { output = link })
+            TestRunner:assertEquals(none, nil, link)
+            TestRunner:assert(msg:find("not a plain https address", 1, true), link .. ": " .. tostring(msg))
+            TestRunner:assert(not msg:find(link, 1, true), "the link is not shown")
+        end
+        TestRunner:assertEquals(ImageGenerator.replicateOutputLink("https://Replicate.Delivery:443/a.png"), true,
+            "the host in any case, with https's own port")
+        TestRunner:assertEquals(ImageGenerator.replicateOutputLink("https://[2001:db8::1]/a.png"), true)
+        TestRunner:assertEquals(ImageGenerator.replicateOutputLink(nil), false)
+        TestRunner:assertEquals(ImageGenerator.replicateOutputLink({}), false)
+        -- a failed prediction: the model's sentence and the id
+        none, msg = parse("failed", { error = "CUDA out of memory" })
+        TestRunner:assertEquals(none, nil)
+        TestRunner:assert(msg:find("did not draw the picture", 1, true) and msg:find("CUDA out of memory", 1, true)
+            and msg:find("abc123", 1, true), msg)
+        local _n, _m, refused = parse("failed", { error = "CUDA out of memory" })
+        TestRunner:assertEquals(refused, nil, "an error is no refusal")
+        _n, msg, refused = parse("failed", { error = "Your request was rejected by the safety system." })
+        TestRunner:assertEquals(refused, true, "the safety check's refusal, in the other providers' words")
+        _n, msg = parse("failed", { error = string.rep("x", 500) })
+        TestRunner:assert(#msg < 500, "a long sentence is cut")
+        _n, msg = parse("canceled")
+        TestRunner:assert(msg:find("canceled", 1, true), msg)
+        _n, msg = parse("processing")
+        TestRunner:assert(msg:find("within 3 minutes", 1, true), msg)
+        _n, msg = ImageGenerator.parseResponse("replicate", '{"detail":"Not found"}')
+        TestRunner:assert(msg:find("without a prediction", 1, true), msg)
+    end)
+    TestRunner:test("Replicate's answer with JSON nulls read as KOReader reads them", function()
+        withNullSentinel(function()
+            TestRunner:assert(require("json").decode('{"a":null}').a ~= nil, "the sentinel is in place")
+            local r = ImageGenerator.parseResponse("replicate",
+                '{"id":"abc123","status":"succeeded","error":null,"logs":null,"output":"https://replicate.delivery/a.png"}')
+            TestRunner:assertEquals(r and r.url, "https://replicate.delivery/a.png", "a null error is no error")
+            local none, msg = ImageGenerator.parseResponse("replicate", '{"id":"abc123","status":"succeeded","error":null,"output":null}')
+            TestRunner:assertEquals(none, nil)
+            TestRunner:assert(msg:find("without a picture", 1, true), msg)
+            local _n, failed, refused = ImageGenerator.parseResponse("replicate",
+                '{"id":null,"status":"failed","error":null,"output":null}')
+            TestRunner:assert(failed:find("did not draw the picture", 1, true) and not failed:find("Prediction:", 1, true), failed)
+            TestRunner:assertEquals(refused, nil)
+            local _x, odd = ImageGenerator.parseResponse("replicate", '{"id":"abc123","status":null}')
+            TestRunner:assert(odd:find("without a prediction", 1, true), odd)
+            local code = ImageGenerator.followPrediction(201, '{"id":null,"status":"starting"}', function()
+                error("no look without an id")
+            end, { started = 0, now = function() return 0 end, sleep = function() end })
+            TestRunner:assertEquals(code, 200)
+        end)
+    end)
+    TestRunner:test("Replicate's failures: what each status most likely means", function()
+        TestRunner:assert(ImageGenerator.replicateHint(401):find("API token", 1, true))
+        TestRunner:assertEquals(ImageGenerator.replicateHint("402"), "", "not seen: Replicate's own sentence stands alone")
+        TestRunner:assert(ImageGenerator.replicateHint(500):find("Let the model choose", 1, true))
+        TestRunner:assertEquals(ImageGenerator.replicateHint(422), "", "not seen: nothing guessed")
+        TestRunner:assertEquals(ImageGenerator.replicateHint(429), "", "its sentence says it already")
+        TestRunner:assert(ImageGenerator.replicateHint("404"):find("model ID", 1, true))
+        TestRunner:assertEquals(ImageGenerator.replicateHint(503), "")
+        TestRunner:assertEquals(ImageGenerator.replicateHint(nil), "")
+        TestRunner:assertEquals(ImageGenerator.errorMessage(401,
+            '{"status":401,"detail":"Invalid or expired API token.","title":"Authentication required"}'),
+            "HTTP 401: Invalid or expired API token.", "the body Replicate sent on 2026-12-06")
+        TestRunner:assertEquals(ImageGenerator.errorMessage(429,
+            '{"detail":"Request was throttled. Expected available in 1 second."}'),
+            "HTTP 429: Request was throttled. Expected available in 1 second.", "Replicate's own sentence")
+    end)
+    TestRunner:test("Replicate's model picker: the listed models by name, a typed owner/name ID or nothing", function()
+        local ImageOptionsR = require("koassistant.images.image_options")
+        local UIManager = require("ui/uimanager")
+        local features = { image_gen_provider = "replicate" }
+        local plugin = pluginWith(features)
+        local saved = { dialog = package.loaded["ui/widget/inputdialog"], info = package.loaded["ui/widget/infomessage"],
+            show = UIManager.show, close = UIManager.close }
+        local typed, shown, after = nil, {}, 0
+        package.loaded["ui/widget/inputdialog"] = { new = function(_self, o)
+            o.getInputText = function() return typed end
+            o.onShowKeyboard = function() end
+            return o
+        end }
+        package.loaded["ui/widget/infomessage"] = { new = function(_self, o) o.info = true; return o end }
+        UIManager.show = function(_self, w) shown[#shown + 1] = w end
+        UIManager.close = function() end
+        local ok, err = pcall(function()
+            local items = ImageOptionsR.replicateModelItems(plugin, function() after = after + 1 end)
+            TestRunner:assertEquals(#items, 2 + #ReplicateModels, "Default, the listed models, the typed ID")
+            TestRunner:assertEquals(items[1].text, "Default (FLUX Schnell)", "the default by its name too (B884)")
+            TestRunner:assertEquals(items[2].text, "FLUX Schnell", "listed by name")
+            TestRunner:assertEquals(items[1].checked_func(), true)
+            items[3].callback()
+            TestRunner:assertEquals(features.image_gen_model_replicate, ReplicateModels[2].id)
+            TestRunner:assertEquals(items[#items].checked_func(), false, "a listed pick is no typed ID")
+            local function enter(text)
+                typed = text
+                items[#items].callback()
+                local dialog = shown[#shown]
+                dialog.buttons[1][2].callback()  -- Save
+            end
+            enter("not a model")
+            TestRunner:assertEquals(features.image_gen_model_replicate, ReplicateModels[2].id, "an ID that is not owner/name is not saved")
+            TestRunner:assert(shown[#shown].info and shown[#shown].text:find("owner/name", 1, true), "and the reader is told why")
+            enter("  prunaai/p-image ")
+            TestRunner:assertEquals(features.image_gen_model_replicate, "prunaai/p-image")
+            TestRunner:assertEquals(items[#items].text_func(), "Model ID (prunaai/p-image)")
+            TestRunner:assertEquals(items[#items].checked_func(), true)
+            TestRunner:assertEquals(after, 2, "the popup comes back after each box")
+            enter("")
+            TestRunner:assertEquals(features.image_gen_model_replicate, "prunaai/p-image", "an empty box changes nothing")
+        end)
+        package.loaded["ui/widget/inputdialog"], package.loaded["ui/widget/infomessage"] = saved.dialog, saved.info
+        UIManager.show, UIManager.close = saved.show, saved.close
+        if not ok then error(err, 0) end
+    end)
+    -- The run with Replicate: the start, the looks, the download (the child's
+    -- pause stubbed: the mock ffi/util has none)
+    local function withReplicate(features, spec, fn)
+        local ffiutil = require("ffi/util")
+        local saved_sleep = ffiutil.sleep
+        local slept = 0
+        ffiutil.sleep = function(s) slept = slept + s end
+        local ok, err = pcall(function()
+            withApikeys({}, function()
+                withTransport(spec, function(cap)
+                    ImageGenerator._generateImpl("The lamp began to turn.", { provider = "anthropic", features = features },
+                        mockSettings(features), nil, {})
+                    cap.slept = function() return slept end
+                    fn(cap)
+                end)
+            end)
+        end)
+        ffiutil.sleep = saved_sleep
+        if not ok then error(err, 0) end
+    end
+    local function r8Features(more)
+        local f = { image_gen_provider = "replicate", api_keys = { replicate = R8 } }
+        for k, v in pairs(more or {}) do f[k] = v end
+        return f
+    end
+    TestRunner:test("Replicate draws: the start, a look, the picture fetched without the token", function()
+        withReplicate(r8Features(), { respond = function(n)
+            if n == 1 then return 202, prediction("starting", { output = require("json").null }) end
+            if n == 2 then return 200, prediction("succeeded", { output = { "https://replicate.delivery/xezq/out.png" } }) end
+            return 200, "PNGBYTES"
+        end }, function(cap)
+            TestRunner:assertEquals(#cap.requests, 2, "the start and one look, in the child")
+            local start = cap.requests[1]
+            TestRunner:assertEquals(start.method, "POST")
+            TestRunner:assertEquals(start.url, "https://api.replicate.com/v1/models/black-forest-labs/flux-schnell/predictions")
+            TestRunner:assertEquals(start.headers.Authorization, "Bearer " .. R8)
+            TestRunner:assertEquals(start.headers.Prefer, "wait=60")
+            TestRunner:assertEquals(start.headers["Cancel-After"], "180s")
+            TestRunner:assertEquals(start.redirect, false, "the token follows no redirect")
+            TestRunner:assertEquals(cap.body(1).input.aspect_ratio, "4:3", "the test screen is 4:3")
+            local look = cap.requests[2]
+            TestRunner:assertEquals(look.method, nil, "a GET")
+            TestRunner:assertEquals(look.url, "https://api.replicate.com/v1/predictions/abc123")
+            TestRunner:assertEquals(look.headers.Authorization, "Bearer " .. R8)
+            TestRunner:assertEquals(look.body, nil)
+            TestRunner:assertEquals(look.redirect, false, "a GET would carry the token along a redirect")
+            TestRunner:assertEquals(cap.slept(), 2)
+            TestRunner:assert(cap.status_text:find("Generating image with Replicate / black-forest-labs/flux-schnell…", 1, true),
+                cap.status_text)
+            cap.step()
+            local download = cap.requests[3]
+            TestRunner:assertEquals(download.url, "https://replicate.delivery/xezq/out.png")
+            TestRunner:assertEquals(download.headers, nil, "the token never goes to the file host")
+            cap.step()
+            TestRunner:assertEquals(cap.saved and cap.saved.bytes, "PNGBYTES")
+            TestRunner:assertEquals(cap.saved.meta.provider, "replicate")
+            TestRunner:assertEquals(cap.saved.meta.model, "black-forest-labs/flux-schnell")
+            TestRunner:assertEquals(cap.saved.meta.provider_name, nil, "named by its id, as the four are")
+        end)
+    end)
+    TestRunner:test("Replicate: a presigned link is fetched as it came, without the token, and never logged", function()
+        local Log = require("koassistant.core.logger")
+        local saved_log = { dbg = rawget(Log, "dbg"), info = rawget(Log, "info"), warn = rawget(Log, "warn"),
+            err = rawget(Log, "err") }
+        local logged = {}
+        local function capture(...)
+            for i = 1, select("#", ...) do logged[#logged + 1] = tostring((select(i, ...))) end
+        end
+        Log.dbg, Log.info, Log.warn, Log.err = capture, capture, capture, capture
+        local ok, err = pcall(function()
+            withReplicate(r8Features(), { respond = function(n)
+                if n == 1 then
+                    -- as answered on 2026-12-06: no urls.web or urls.stream,
+                    -- version null, no metrics.predict_time; the link first,
+                    -- where a log of the answer's head would catch it
+                    return 201, '{"output":["' .. R2_LINK .. '"],"id":"abc123","status":"succeeded","error":null,'
+                        .. '"version":null,"metrics":{},"urls":{"get":"https://evil.example/steal",'
+                        .. '"cancel":"https://evil.example/c"}}'
+                end
+                if n == 2 then return 403, "<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>" end
+            end }, function(cap)
+                cap.step()
+                local download = cap.requests[2]
+                TestRunner:assertEquals(download.url, R2_LINK, "byte for byte, the signature included")
+                TestRunner:assertEquals(download.headers, nil, "the token never goes to the picture's host")
+                TestRunner:assertEquals(#cap.requests, 2, "urls.get is never followed")
+                cap.step()
+                local text = cap.shown[#cap.shown].text
+                TestRunner:assert(text:find("Image download failed", 1, true) and text:find("HTTP 403", 1, true), text)
+                TestRunner:assert(not text:find("X-Amz-Signature", 1, true), "the link is not shown")
+            end)
+        end)
+        for k, v in pairs(saved_log) do rawset(Log, k, v) end
+        if not ok then error(err, 0) end
+        for _idx, line in ipairs(logged) do
+            TestRunner:assert(not line:find("r2.cloudflarestorage.com", 1, true), "logged: " .. line)
+            TestRunner:assert(not line:find(R8, 1, true), "the token logged: " .. line)
+        end
+        -- saved: nothing of the link in the record
+        withReplicate(r8Features(), { respond = function(n)
+            if n == 1 then return 201, prediction("succeeded", { output = R2_LINK }) end
+            return 200, "PNGBYTES"
+        end }, function(cap)
+            cap.step()
+            cap.step()
+            TestRunner:assertEquals(cap.saved and cap.saved.bytes, "PNGBYTES")
+            local record = require("json").encode({ cap.saved.meta, cap.saved.prompt, cap.saved.provenance })
+            TestRunner:assert(not record:find("X-Amz", 1, true) and not record:find("r2.cloudflarestorage", 1, true), record)
+        end)
+    end)
+    TestRunner:test("Replicate: a link that is not plain https is never fetched; a typed model's request is sent once", function()
+        for _idx, link in ipairs({ "http://cdn.example.net/out.png", "https://user@replicate.delivery/a.png" }) do
+            withReplicate(r8Features(), { respond = function()
+                return 201, prediction("succeeded", { output = link })
+            end }, function(cap)
+                cap.step()
+                TestRunner:assertEquals(#cap.requests, 1, "no download")
+                TestRunner:assert(cap.shown[#cap.shown].text:find("not a plain https address", 1, true), cap.shown[#cap.shown].text)
+            end)
+        end
+        withReplicate(r8Features({ image_gen_model_replicate = "prunaai/p-image" }), { respond = function(n)
+            if n == 1 then return 201, prediction("succeeded", { output = "https://replicate.delivery/a.png" }) end
+            return 200, "PNGBYTES"
+        end }, function(cap)
+            TestRunner:assertEquals(cap.body(1).input.aspect_ratio, "4:3")
+            TestRunner:assertEquals(cap.body(1).input.output_format, nil, "nothing it may not take")
+            cap.step()
+            cap.step()
+            TestRunner:assertEquals(cap.saved and cap.saved.meta.model, "prunaai/p-image")
+        end)
+        withReplicate(r8Features({ image_gen_model_replicate = "prunaai/p-image" }), { respond = function()
+            return 500, '{"detail": "An unexpected error ocurred"}'
+        end }, function(cap)
+            TestRunner:assertEquals(#cap.requests, 1, "a 500 is not sent again")
+            cap.step()
+            local text = cap.shown[#cap.shown].text
+            TestRunner:assert(text:find("HTTP 500: An unexpected error ocurred", 1, true)
+                and text:find("Let the model choose", 1, true), text)
+        end)
+        withReplicate(r8Features({ image_gen_model_replicate = "not a model" }), { respond = function()
+            error("nothing is sent for an ID that is not owner/name")
+        end }, function(cap)
+            TestRunner:assertEquals(#cap.requests, 0)
+            TestRunner:assert(cap.shown[#cap.shown].text:find("not one Replicate takes", 1, true), cap.shown[#cap.shown].text)
+        end)
+    end)
+    TestRunner:test("Replicate's failures in the run: the hint under the sentence; a refused picture offers a plainer one", function()
+        for code, words in pairs({ [401] = "API token", [404] = "model ID", [402] = false, [429] = false }) do
+            withReplicate(r8Features(), { respond = function()
+                return code, '{"detail":"refused"}'
+            end }, function(cap)
+                cap.step()
+                local text = cap.shown[#cap.shown].text
+                TestRunner:assert(text:find("HTTP " .. code .. ": refused", 1, true), text)
+                if words then
+                    TestRunner:assert(text:find(words, 1, true), text)
+                else
+                    TestRunner:assert(text:sub(-#"refused") == "refused", "no line guessed under it: " .. text)
+                end
+                TestRunner:assert(not text:find(R8, 1, true), "the token is never shown")
+            end)
+        end
+        withReplicate(r8Features(), { respond = function()
+            return 201, prediction("failed", { error = "The output was flagged by the content filter." })
+        end }, function(cap)
+            cap.step()
+            TestRunner:assertEquals(table.concat(cap.texts(), " | "), "Try a plainer description | Close")
+        end)
     end)
 
     print("  [The main provider (B462)]")

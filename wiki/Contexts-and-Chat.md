@@ -6,24 +6,25 @@ KOAssistant works in four contexts: a passage you highlight, a book, your librar
 
 | Context | How you start it | Built-in actions |
 |---|---|---|
-| **Highlight** | Select text in a book, then tap **Chat/Action (KOA)** in the highlight menu. See [Highlight mode](#highlight-mode) | Explain, Quick Explain, ELI5, Summarize, Elaborate, Connect, Connect (With Notes), Explain in Context, Analyze in Context, Thematic Connection, Fact Check, Counterpoint, Current Context, Translate, AI Wiki, Grammar, Dictionary, Quick Define, Deep Analysis, Look up in X-Ray, Generate Image |
-| **Book** | Long-press a book in the file browser, then **Chat/Action (KOA)**; while reading, Settings → Book Chat/Action or a gesture. See [Book/document mode](#bookdocument-mode) | About, Find Similar, Suggest from Library, About Author, Historical Context, Related Thinkers, Reviews, X-Ray, X-Ray (Simple), Recap, Analyze Notes, Key Arguments, Counterarguments, Discussion Questions, Quiz, Reading Guide, Document Analysis, Document Summary, Extract Key Insights |
+| **Highlight** | Select text in a book, then tap **Chat/Action** in the highlight menu. See [Highlight mode](#highlight-mode) | Explain, Quick Explain, ELI5, Summarize, Elaborate, Connect, Connect (With Notes), Explain in Context, Analyze in Context, Thematic Connection, Fact Check, Counterpoint, Current Context, Translate, AI Wiki, Grammar, Dictionary, Quick Define, Deep Analysis, Look up in X-Ray, Generate Image |
+| **Book** | Long-press a book in the file browser, then **Chat/Action**; while reading, Settings → Book Chat/Action or a gesture. See [Book/document mode](#bookdocument-mode) | About, Find Similar, Suggest from Library, About Author, Historical Context, Related Thinkers, Reviews, X-Ray, X-Ray (Simple), Recap, Analyze Notes, Key Arguments, Counterarguments, Discussion Questions, Quiz, Reading Guide, Document Analysis, Document Summary, Extract Key Insights |
 | **Library** | Settings → Library Chat/Action, the Quick Settings panel, a gesture, or several books selected in the file browser. See [Library mode](#library-mode) | Next Read, Discover New, Analyze Library, Challenge My Taste, Compare, Find Common Themes, Analyze Collection, Quick Summaries, Reading Order, Recommend, Analyze Notes |
 | **General** | Settings → General Chat/Action, the Quick Settings panel, or a gesture. See [General chat](#general-chat) | News Update |
 
 - **Twelve actions work with your library:** the eleven library actions (four scan-based, seven that work on books you select) and Suggest from Library, a book action that uses library data.
-- **Fact Check, Current Context, Reviews and News Update use web search**, which works with Anthropic, Gemini, OpenAI, OpenAI Subscription, xAI, Perplexity, OpenRouter, Z.AI and Qwen. See [Reasoning, Web Search and Book Tools](Reasoning-Web-Search-and-Book-Tools).
+- **Fact Check, Current Context, Reviews and News Update use web search**, which works with Anthropic, Gemini, OpenAI, OpenAI Subscription, xAI, Perplexity, OpenRouter, Z.AI, Qwen and DeepSeek (`deepseek-flash`). See [Reasoning, Web Search and Book Tools](Reasoning-Web-Search-and-Book-Tools).
 - What the other actions need is in each context's table below. You can change these actions, create your own, or turn off the ones you don't use: see [Actions and Menus](Actions-and-Menus).
 
 ## Highlight mode
 
-![Highlight menu with KOAssistant actions](https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/highlightmenu.png)
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/highlightmenu.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/highlightmenu.png" width="360" alt="The highlight menu with the model button and KOAssistant's actions"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
-Select text in a document and tap **Chat/Action (KOA)** in the highlight menu. The [input dialog](#managing-the-input-dialog) opens with the highlight actions. There you can also add extra instructions to any action before it runs (for example "esp. the economic implications" or "in simple terms").
+Select text in a document and tap **Chat/Action** in the highlight menu. The [input dialog](#managing-the-input-dialog) opens with the highlight actions. There you can also add extra instructions to any action before it runs (for example "esp. the economic implications" or "in simple terms").
 
 Two faster routes skip the dialog:
 
-- **Actions in the highlight menu.** Frequently used actions can sit in KOReader's highlight menu as buttons of their own, such as "Explain (KOA)" or "Translate (KOA)". Add one in the Action Manager: hold the action, then **+ Highlight Menu**. The other enabled highlight actions stay one tap away behind **Chat/Action (KOA)**. See [Actions and Menus](Actions-and-Menus).
+- **Actions in the highlight menu.** Frequently used actions can sit in KOReader's highlight menu as buttons of their own, such as "Explain" or "Translate (KOA)" (the mark is on a name one of KOReader's own buttons has too). Add one in the Action Manager: hold the action, then **+ Highlight Menu**. The other enabled highlight actions stay one tap away behind **Chat/Action**. See [Actions and Menus](Actions-and-Menus).
 - **Highlight bypass.** Runs your chosen action as soon as you select text, with no menu at all: Settings → Highlight Settings → Enable Highlight Bypass, and the Bypass Action row below it (Translate by default). See [Setup, Gestures and Panels](Setup-Gestures-and-Panels).
 
 ### Highlight actions
@@ -52,13 +53,15 @@ Two faster routes skip the dialog:
 | **Look up in X-Ray** | Local, no AI call, works offline: searches the book's X-Rays (the main one and section X-Rays) by name and alias for the selected text. An exact match opens that entry (or its compact entity card first), several entries with the same name give a short chooser, and partial matches open a results list grouped by X-Ray. In the highlight menu and the dictionary popup, only when the book has an X-Ray. See [Using X-Ray](Using-X-Ray) |
 | **Generate Image** | Turns the selected text into an image (below) |
 
-**Generate Image** is a highlight action like the others, last in the highlight menu by default, but it goes to an image-generation provider (OpenAI, xAI, Gemini or OpenRouter) instead of the chat pipeline, with its own provider, model and settings. Its **Generate Image (KOA)** button shows when the image provider in effect can generate images and has an API key, or, while the image Provider setting is on Follow main provider and your chat provider cannot make images, when any image provider has a key (the first tap asks which one to use), and you place it from the Highlight Menu manager like any other highlight action. Where images are kept, the Generated Images gallery and each book's images: [Image Generation](Image-Generation).
+**Generate Image** is a highlight action like the others, last in the highlight menu by default, but it goes to an image-generation provider (OpenAI, xAI, Gemini, OpenRouter or Replicate, or another provider of yours that you pick for images) instead of the chat pipeline, with its own provider, model and settings. Its **Generate Image** button shows when the image provider in effect can generate images and has an API key, or, while the image Provider setting is on Follow main provider and your chat provider is not one of the image providers, when any image provider has a key (the first tap asks who makes your images), and you place it from the Highlight Menu manager like any other highlight action. Where images are kept, the Generated Images gallery and each book's images: [Image Generation](Image-Generation).
 
 **What the AI sees:** your highlighted text, plus the document's metadata (title and author, as set by [Book info](Privacy-and-Data#what-gets-sent); Translate, Dictionary, Quick Define, Deep Analysis and Grammar leave it out). Explain in Context and Analyze in Context also use extracted document text to understand the surrounding content. Custom actions can use reading progress, chapter info, your highlights and annotations, the notebook, and extracted book text, depending on the action's settings and your [privacy settings](Privacy-and-Data). See [Template Variables](Template-Variables).
 
 ### Surrounding context
 
-Surrounding context sends a bounded window of text around your selection with highlight questions and actions, so the AI sees the passage in context. Choose it in Settings → Highlight Settings → Surrounding Context: **None** (the default), **Sentence**, **Paragraph(s)**, or **Characters**, hard-capped at 2000 characters. Paragraph mode trims to a sentence boundary rather than mid-word. Dictionary lookups and actions with their own scope selection are not affected. Whether this text may go at all is the **Text around what you tap** value (Settings → Privacy & Data; Allow by default): on Ask the request asks first, and under Never the window is left out.
+Surrounding context sends a bounded window of text around your selection with highlight questions and actions, so the AI reads your words in their place: a few selected words often cannot be explained alone ("he", "the latter", a word with two senses). Choose it in Settings → Highlight Settings → Surrounding Context: **Sentence** (the default: the sentence the selection stands in and the one before it), **Paragraph(s)**, **Characters**, or **None** (the selection alone), hard-capped at 2000 characters. Paragraph mode trims to a sentence boundary rather than mid-word.
+
+It goes with a question you type about a selection and with the actions that answer about it: Explain, ELI5, Quick Explain, Elaborate, Summarize, Fact Check, Counterpoint, Connect, Current Context, Grammar, and your own actions unless you set them otherwise. Not affected: dictionary lookups, which have their own **Context Mode** ([Dictionary and Translation](Dictionary-and-Translation)), Translate, which has its own **Include Surrounding Context** switch (off), and actions with their own scope selection. Whether this text may go at all is the **Text around what you tap** value (Settings → Privacy & Data; Allow by default): on Ask the request asks first, and under Never the window is left out.
 
 The rows below it in Highlight Settings tune the window:
 
@@ -69,9 +72,14 @@ The rows below it in Highlight Settings tune the window:
 
 The mode can be set per book ([Book Settings and Book Hub](Book-Settings-and-Book-Hub)). The amount, the direction and the spoiler limit are global, and the **Ctx** chip changes all of them for one chat ([Session controls](#session-controls-chips)); it can also attach a range of book text.
 
+**In a window:** words you select inside a window (a footnote popup, a looked-up entry, an answer, an X-Ray entry) have the window's own text around them, not the page's. There **Settings → Menus & Buttons → Text Sent Along from a Window** takes this setting's place, with the whole text of a short window as its default, and each action takes what it takes here: [what an action is given in a window](Chat-Windows#what-an-action-is-given-in-a-window).
+
 ## Source selection
 
 Several actions let you choose what the AI works from before they run. One popup combines the **scope** (what part of the book) and the **source** (what data to send).
+
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/source_selection_popup.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/source_selection_popup.png" width="360" alt="Explain in Context's popup: the scope, then the source"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 **Scope.** The rows shown depend on the action, whether the book has a table of contents, and your reading position.
 
@@ -116,7 +124,7 @@ For documents you'll query many times, generate the summary ahead of time with t
 
 ![About chat response](https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/bookinfowmetadata.png)
 
-Long-press a book in the file browser and tap **Chat/Action (KOA)**, or, while reading, use Settings → Book Chat/Action or a gesture (KOAssistant: Book Chat/Action).
+Long-press a book in the file browser and tap **Chat/Action**, or, while reading, use Settings → Book Chat/Action or a gesture (KOAssistant: Book Chat/Action).
 
 Some actions work from the file browser, using the document's metadata (title, author) and what is saved with the book (highlights, notes, notebook, reading progress); others need the book open, because they read its text or use the scope and source popup. Those are hidden in the file browser.
 
@@ -155,6 +163,9 @@ For academic texts, [Research Mode](Research-Mode) changes the prompts, the X-Ra
 ## Library mode
 
 Open Settings → Library Chat/Action, the **Library Chat/Action** tile in Quick Settings, or a gesture (KOAssistant: Library Chat/Action): you land straight in an input dialog with all library actions. File-browser multi-select works too: in KOReader's select mode (long-press a book, then **Select**, and tap the others), open the selection menu (the check mark at the top right, or a long-press) and tap **Compare with KOAssistant**, its last button.
+
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/library_dialog.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/library_dialog.png" width="360" alt="Library Chat/Action about two books: the Library Scan actions and the actions on the chosen books"></a><br>
+<sub>KOAssistant 0.26.0</sub>
 
 The library dialog splits its actions into two zones, each with its own button.
 
@@ -256,6 +267,9 @@ Actions that need web search, such as News Update, are in the gesture menu by de
 
 The first row of buttons under the text field holds the **chips**, followed by **Send**. Each chip controls one part of the request for this chat. Their order is fixed (Domain, Web, Tools, Quick, Scope, Attach, Spoiler), but you choose which ones show. Most chips follow one pattern: **tap** changes the value for this chat, **long-press** opens the saved default behind it, for this book or for all books. Closing that picker sets the chip back to the saved default, including any change you just made there. Chips that don't apply to a chat are hidden.
 
+<a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/input_dialog_chips.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/input_dialog_chips.png" width="300" alt="A book chat's input box: the chips, Send and the book actions"></a> <a href="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/scope_chip_popup.png"><img src="https://raw.githubusercontent.com/zeeyado/koassistant.koplugin/main/screenshots/wiki/scope_chip_popup.png" width="300" alt="The Scope chip: the book text to send with your message"></a><br>
+<sub>KOAssistant 0.26.0</sub>
+
 | Chip | Shown in | Tap | Long-press |
 |---|---|---|---|
 | **Domain** 🏛️ | Every chat | Opens Book Settings' Domain & Research screen (For this book / Global, with Follow group for a grouped book; Global alone in general and library chats); a pick is saved, not only for this chat | No separate menu |
@@ -303,7 +317,7 @@ Gear icon → **Toolbar Buttons…** lists the chips (Domain, Web search, Book t
 
 ### The action hold menu
 
-A long press on any action button, here or on any other trigger surface (the Quick Actions panel, the highlight menu, the dictionary popup, the file browser buttons), opens one menu: the action's description, buttons that run it this one time another way (Quick answer, with or without the book info, another model, no reasoning, with or without web search), and below a double line the rows that change it for good (add to or remove from this menu, Edit…, its other placements). It is described on [Actions and Menus](Actions-and-Menus#the-action-hold-menu); the one-time model picks and what they carry through are on the same page.
+A long press on any action button, here or on any other trigger surface (the Quick Actions panel, the highlight menu, the dictionary popup, the file browser buttons), opens one menu: the action's description, a line that says which of the chips the action follows ("Follows: your domain, Quick, Ctx, Attach, Spoiler Protection. Never: Web, Tools." for Explain; Translate follows none), buttons that run it this one time another way (Quick answer, with or without the book info, another model, no reasoning, with or without web search), and below a double line the rows that change it for good (add to or remove from this menu, Edit…, its other placements). It is described on [Actions and Menus](Actions-and-Menus#the-action-hold-menu); the one-time model picks and what they carry through are on the same page.
 
 ### In the response window
 
@@ -318,17 +332,37 @@ The response window has its own page, [Chat Windows](Chat-Windows): its buttons 
 1. Highlight text and run any KOAssistant action (Explain, Translate, and so on).
 2. Review the response in the chat window.
 3. Tap **Save to Note** (between Copy and Notebook).
-4. KOReader's note editor opens with the response filled in.
-5. Edit it if you like, then save: the highlight is created with your note attached.
+4. The highlight is saved with the response as its note, and a short notice says so. Nothing else to confirm.
+
+To change the note before it is saved, long-press **Save to Note** and pick **Edit before saving…**: KOReader's note editor opens with the response filled in. The same long-press lets you choose what goes in the note this one time; the choice a plain tap makes carries a tick, and that is also the one **Edit before saving…** opens.
 
 **Key features:**
 
-- **Native integration:** uses KOReader's standard highlight and note system.
-- **Configurable content:** question + response (the default), last response only, the full chat with metadata, everything (debug), or ask every time. Set it in Settings → Chat & Export Settings → Content Format → Note Content; long-press the button to pick the format for one save.
-- **Editable before saving:** review and change the response before you commit it.
-- **Creates a permanent highlight:** the selected text becomes a saved highlight with the note attached. From the chat window and Translate View, KOReader extends that highlight to whole sentences in reflowable books, as its own Add note does; from the compact and dictionary windows it stays on the word.
+- **Native integration:** uses KOReader's standard highlight and note system. Tap the highlight later and the note shows again ([below](#tapping-a-highlight-that-has-a-saved-answer)); it is in KOReader's own lists and exports like any note of yours.
+- **Configurable content:** Whole chat (the default), Last response only, Whole chat + metadata, Everything (debug), or Ask every time. Set it in Settings → Chat & Export Settings → Content Format → Note Content; long-press the button to pick the format for one save. Whole chat is every message you typed and every answer, under a first line with the action and the model. When you ran an action and typed nothing yourself, the question is the action: the note starts with one line that names it, such as `Explain:`, and the answer comes under it. Last response only is always the answer alone.
+- **One tap, or edit first:** a tap saves at once; a long-press offers **Edit before saving…**. What you leave unchanged in the editor is the saved answer, as after a tap; what you add or change there is your own note.
+- **Creates a permanent highlight:** the selected text becomes a saved highlight with the note attached. From the chat window and Translate View, KOReader extends that highlight to take in the punctuation around a whole sentence in reflowable books, as its own Add note does; from the compact and dictionary windows it stays on the word.
+- **A passage that is already highlighted keeps its one highlight:** the note is added to it. If it already has a note, the new text goes under it after a blank line. Saving the same answer twice changes nothing. (In a PDF this holds when you start from the highlight's own menu; a fresh selection over the same words makes a highlight of its own.)
 - **Works with translations:** good for keeping translations alongside the original text.
+- **For Anki:** a book's saved translations and definitions can be written as a file Anki imports, a card per highlight ([Export saved answers for Anki](Conversations-Notebooks-and-Export#export-saved-answers-for-anki)).
+- **Not mistaken for your own notes:** when an action sends your notes to the AI (Analyze Notes, Connect), an answer saved this way is marked as a saved answer, not as something you wrote ([the kinds of data](Privacy-and-Data#the-kinds-of-data)).
 - **In every view:** the chat window and Translate View have **Save to Note**; the compact and dictionary windows have a **+Note** button. The dictionary windows and Translate View have their own Note Content settings (Settings → Dictionary Settings → Note Content, Settings → Translate Settings → Note Content), which default to the answer alone.
+
+### Tapping a highlight that has a saved answer
+
+- **In KOAssistant's popup:** a tap on a highlighted passage whose note holds an answer KOAssistant saved shows the note in the [Minimal Popup](Chat-Windows#minimal-popup), beside the passage, with its formatting (bold words, lists). This goes for every saved answer, whatever action it came from, also when the Minimal Popup is off for new answers. The popup is as tall as the note, up to about four fifths of the screen; a longer note scrolls in it.
+- **The note's menu:** a small menu sign (three bars) sits in the popup's bottom corner, where a new answer has its **+**. Tap it, or anywhere in the popup: **Edit note**, **Open in KOReader's note window**, **Highlight menu**, **Delete note** and **Delete highlight**, which do what the buttons of KOReader's own note window do. For a highlighted word there is also **Open KOReader's dictionary**, which looks the word up in KOReader's own dictionary and leaves the note showing underneath. Above them the menu says where each answer came from: the action, the model and the day it was saved (the model for answers saved with this version or later).
+- **In KOReader's note window:** your own notes open there, as always, and so does a saved answer once you turn **Settings → Saved Answers & Anki → Show Saved Answers in the Minimal Popup** off. There an answer saved from a chat window or a dictionary window is shown with its formatting, in the larger of KOReader's two note windows; a saved translation is plain text and opens in the small one.
+- **After you edit the note** (with KOReader's **Edit note**, or in the editor of **Edit before saving…**) it opens where it did before: a correction or a line of your own does not move it out of the popup, which shows the note as it is now, and an answer that is shown with its formatting keeps it. What you type into a formatted note is read as Markdown too, so leave a blank line between lines that should stand apart. Once you delete the note, a new one you write on that highlight is yours alone and opens in KOReader's note window.
+
+### Saving answers automatically
+
+If you keep every answer of some action, let KOAssistant do it: **Settings → Saved Answers & Anki → Auto-save Answers as Notes** lists the highlight actions, and each one you tick saves its answer as a note on the selected text the moment it arrives, with no tap. Nothing is ticked by default. **Settings → Translate Settings → Auto-save Translations as Notes** is the same switch for Translate, and so is **Auto-save … answers** in the long-press menu of the Minimal Popup's mark.
+
+- In the [Minimal Popup](Chat-Windows#minimal-popup) such an answer arrives with a tick; tap the tick to take that one back out.
+- In a full window a short notice says the answer was saved.
+- An answer that was cut off is not saved automatically; you can still save it with the button.
+- Together with highlight bypass and the Minimal Popup this gives a one-step flow: select a sentence, read its translation beside it, and it is already kept.
 
 **Use cases:** save explanations of difficult passages for later reference; keep translations alongside foreign text; build a glossary of term definitions within your book; annotate with AI-generated insights that become part of your reading notes.
 

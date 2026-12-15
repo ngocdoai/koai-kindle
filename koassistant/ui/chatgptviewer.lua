@@ -764,11 +764,18 @@ end
 -- @param title string Dialog title
 -- @param is_translate boolean Whether this is for translate view (different labels)
 -- @param callback function(content) Called with selected content type
-local function showContentPicker(title, is_translate, callback, anchor)
+-- `extra` = rows of the caller's own after the content rows: { text, callback },
+-- or { separator = true } for the double line that sets setting rows apart
+-- `anchor` = KOReader's anchor for the dialog; a function is handed the dialog
+-- (its size is known by then), for a caller that places it by its size
+-- `current` = the choice a plain tap takes (the reader's setting), where the
+-- list is a button's long-press: its row carries a tick, so the list says
+-- what happens without it. nil where the list IS the tap (Ask every time).
+local function showContentPicker(title, is_translate, callback, anchor, extra, current)
     local content_dialog
     local options = {
-        { value = "full", label = _("Full (metadata + chat)") },
-        { value = "qa", label = _("Question + Response") },
+        { value = "full", label = Constants.contentLabel("full") },
+        { value = "qa", label = Constants.contentLabel("qa") },
         { value = "response", label = is_translate and _("Translation only") or _("Last response only") },
         { value = "everything", label = _("Everything (debug)") },
     }
@@ -777,13 +784,28 @@ local function showContentPicker(title, is_translate, callback, anchor)
     for _idx, opt in ipairs(options) do
         table.insert(buttons, {
             {
-                text = opt.label,
+                text = opt.value == current and ("\u{2713} " .. opt.label) or opt.label,
                 callback = function()
                     UIManager:close(content_dialog)
                     callback(opt.value)
                 end,
             },
         })
+    end
+    for _idx, row in ipairs(extra or {}) do
+        if row.separator then
+            table.insert(buttons, {})
+        else
+            table.insert(buttons, {
+                {
+                    text = row.text,
+                    callback = function()
+                        UIManager:close(content_dialog)
+                        row.callback()
+                    end,
+                },
+            })
+        end
     end
     table.insert(buttons, {
         {
@@ -794,10 +816,14 @@ local function showContentPicker(title, is_translate, callback, anchor)
         },
     })
 
+    local place = anchor
+    if type(anchor) == "function" then
+        place = function() return anchor(content_dialog) end
+    end
     content_dialog = ButtonDialog:new{
         shrink_unneeded_width = true,
         title = title,
-        anchor = anchor,
+        anchor = place,
         buttons = buttons,
     }
     UIManager:show(content_dialog)
@@ -1532,29 +1558,45 @@ end
 -- loads a font a page's style sheet names from the page's resource folder
 -- only), the font size, the link handler. `dialog` = the window that shows
 -- the widget when that is not this viewer (the minimal popup)
-function ChatGPTViewer:_htmlWidget(html_body, width, height, dialog)
+-- `own` = content with a look of its own (an entry of KOReader's dictionary,
+-- B895): { css = its stylesheet in place of the window's, folder = its own
+-- resource folder (a dictionary's pictures), which MuPDF then reads in place
+-- of the fonts' one }
+function ChatGPTViewer:_htmlWidget(html_body, width, height, dialog, font_size, own)
   local font_css, font_dir = self:_scriptFontCSS(html_body)
-  return ScrollHtmlWidget:new {
+  local spec = {
     html_body = html_body,
     css = getViewerCSS(self.text_align, font_css),
     html_resource_directory = font_dir,
-    default_font_size = Screen:scaleBySize(self.markdown_font_size),
+    -- `font_size`: another window's own size for this text (the minimal popup's)
+    default_font_size = Screen:scaleBySize(font_size or self.markdown_font_size),
     width = width,
     height = height,
     dialog = dialog or self,
     highlight_text_selection = true,
     html_link_tapped_callback = function(link) handleLinkTap(link, self) end,
   }
+  if own then
+    spec.css = (own.css or "") .. (font_css or "")
+    spec.html_resource_directory = own.folder or font_dir
+  end
+  local widget = ScrollHtmlWidget:new(spec)
+  -- a finger on a word of a line that mixes Arabic and English finds that
+  -- word (B821: KOReader's own hit test gives another one there)
+  require("koassistant.ui.html_selection").install(widget.htmlbox_widget)
+  return widget
 end
 
 -- The content widget of the Plain Text view, one copy as well. `dialog` as
 -- above; the window's own widget also tells the button row where it scrolled
-function ChatGPTViewer:_plainWidget(display_text, width, height, dialog)
+function ChatGPTViewer:_plainWidget(display_text, width, height, dialog, font_size)
   local scroll_callback
   if not dialog then scroll_callback = self._buttons_scroll_callback end
   return ScrollTextWidget:new {
     text = display_text,
-    face = self.text_face,
+    -- `font_size`: another window's own size for this text (the minimal
+    -- popup's); the view's face at that size
+    face = font_size and Font:getFace("x_smallinfofont", font_size) or self.text_face,
     fgcolor = self.fgcolor,
     line_height = 0.2,  -- Denser than default 0.3 to match markdown view
     width = width,
@@ -1594,19 +1636,48 @@ ChatGPTViewer._flushTop = flushTop
 --- touched (its own pipeline call records where its reply breaks; this one
 --- does not). The text starts at the top of its area on every page (no
 --- margin above the first block): the frame around it is the other window's.
-function ChatGPTViewer:answerWidget(text, width, height, dialog)
+-- @param opts table|nil font_size = that other window's own size for the text (nil = this window's);
+--   html = the text as paragraphs of its caller's own making, shown in the
+--   Markdown view in place of `text` read as Markdown (an X-Ray entry's card:
+--   its words are data, and an underscore inside a term set half a line in
+--   italics). Plain <p> blocks, which get the pipeline's whole-document
+--   passes: each block's direction, each script's face. The Plain Text view
+--   shows `text`.
+function ChatGPTViewer:answerWidget(text, width, height, dialog, opts)
+  local font_size = opts and opts.font_size or nil
   if self.render_markdown then
-    local html_body = flushTop(markdownHtml(self, text, {
-      ipa_fix = self:_needsRtlFix(),
-      available_em = width / Screen:scaleBySize(self.markdown_font_size),
-      preview_images = true,
-    }))
-    return self:_htmlWidget(html_body, width, height, dialog)
+    local html_body
+    if opts and opts.html then
+      html_body = flushTop((finishHtml(self, opts.html, {})))
+    else
+      html_body = flushTop(markdownHtml(self, text, {
+        ipa_fix = self:_needsRtlFix(),
+        available_em = width / Screen:scaleBySize(font_size or self.markdown_font_size),
+        preview_images = true,
+      }))
+    end
+    return self:_htmlWidget(html_body, width, height, dialog, font_size)
   end
   local display_text = self.strip_markdown_in_text_mode and stripMarkdown(text, self.para_direction_rtl) or text
   if self:_needsRtlFix() then display_text = fixIPABidi(display_text) end
   -- a trailing line break would be a blank last line, and count against the fit
-  return self:_plainWidget((display_text:gsub("%s+$", "")), width, height, dialog)
+  return self:_plainWidget((display_text:gsub("%s+$", "")), width, height, dialog, font_size)
+end
+
+--- An entry of KOReader's dictionary as KOReader's window draws it, for the
+--- minimal popup (B895): the entry's HTML on the stylesheet given (KOReader's
+--- for dictionaries, the dictionary's own after it), not through Markdown,
+--- with the script fonts this window gives an answer (an Arabic word in a
+--- definition gets the Arabic face) and its selection handling (a word held
+--- in the entry is this window's). No margin above the first block: the
+--- frame around it is the popup's.
+-- @param html string the entry's HTML (DictPopup.entryHtml)
+-- @param opts { css = the stylesheet, folder = the dictionary's own resource folder or nil,
+--               font_size = the popup's size for the text }
+function ChatGPTViewer:entryWidget(html, width, height, dialog, opts)
+  opts = opts or {}
+  local html_body = flushTop(ScriptFonts.markRuns(html))
+  return self:_htmlWidget(html_body, width, height, dialog, opts.font_size, { css = opts.css or "", folder = opts.folder })
 end
 
 --- An artifact window is about its own book. Its creators build it on the
@@ -1831,7 +1902,7 @@ function ChatGPTViewer:init()
         self:saveToNote()
       end,
       hold_callback = function()
-        -- Long-press: pick the note content/format for this save (parity with Copy).
+        -- Long-press: pick the note's content for this save, or edit it first
         self:saveToNote(true)
       end,
     },
@@ -2200,13 +2271,9 @@ function ChatGPTViewer:init()
     callback = function()
       self:saveToNote()
     end,
+    -- Long-press: pick the note's content, or edit it first (as Save to Note's)
     hold_callback = function()
-      UIManager:show(Notification:new{
-        text = self.selection_data
-          and _("Save AI response as note on highlighted word")
-          or _("No selection data for this word"),
-        timeout = 2,
-      })
+      self:saveToNote(true)
     end,
   })
 
@@ -2262,43 +2329,25 @@ function ChatGPTViewer:init()
       text = _("+Vocab"),
       id = "vocab_add",
       callback = function()
-        local word = self.original_highlighted_text
-        if word and word ~= "" then
-          local ReaderUI = require("apps/reader/readerui")
-          local reader_ui = ReaderUI.instance
-          -- The builder is a plugin: with it disabled nothing takes the event.
-          -- KOReader registers a plugin on the reader under its FOLDER name
-          -- (PluginLoader overwrites the module's own `name`), so the
-          -- Vocabulary builder is ui.vocabbuilder, never ui.vocabulary_builder
-          if reader_ui and reader_ui.vocabbuilder then
-            -- KOReader's own lookups clean the word first (edge punctuation, a
-            -- possessive 's, an elision); a run from the highlight menu hands
-            -- the raw selection over, so clean it before it is stored
-            if reader_ui.dictionary then
-              word = reader_ui.dictionary:cleanSelection(word)
-            end
-            local book_title = (reader_ui.doc_props and reader_ui.doc_props.display_title) or _("AI Dictionary lookup")
-            local Event = require("ui/event")
-            reader_ui:handleEvent(Event:new("WordLookedUp", word, book_title, true))
-            self._vocab_word_added = true
-            UIManager:show(Notification:new{
-              text = T(_("Added '%1' to vocabulary"), word),
-              timeout = 2,
-            })
-            local button = self.button_table and self.button_table.button_by_id and self.button_table.button_by_id["vocab_add"]
-            if button then
-              button:setText(_("Added"), button.width)
-              button:disable()
-              UIManager:setDirty(self, function()
-                return "ui", button.dimen
-              end)
-            end
-          else
-            UIManager:show(Notification:new{
-              text = _("Vocabulary builder not available"),
-              timeout = 2,
-            })
+        local added, word = self:addToVocabulary()
+        if added then
+          UIManager:show(Notification:new{
+            text = T(_("Added '%1' to vocabulary"), word),
+            timeout = 2,
+          })
+          local button = self.button_table and self.button_table.button_by_id and self.button_table.button_by_id["vocab_add"]
+          if button then
+            button:setText(_("Added"), button.width)
+            button:disable()
+            UIManager:setDirty(self, function()
+              return "ui", button.dimen
+            end)
           end
+        elseif word == "unavailable" then
+          UIManager:show(Notification:new{
+            text = _("Vocabulary builder not available"),
+            timeout = 2,
+          })
         end
       end,
       hold_callback = function()
@@ -2480,14 +2529,21 @@ function ChatGPTViewer:init()
     end
   end
 
+  -- KOReader's own dictionary for the same word, one row under the actions
+  -- (the reader's installed dictionaries, whatever the bypass is set to)
+  local native_row = ChatGPTViewer.nativeDictionaryRow(self.original_highlighted_text,
+    self.configuration and self.configuration.features,
+    self._ui or (self.configuration and self.configuration._rerun_ui), self.selection_data)
+
   table.insert(minimal_button_row2, {
     text = current_action_text,
     id = "switch_action",
-    -- ~= nil: a nil has_rerun would leak enabled = nil = Button's default TRUE
-    -- (dead-looking-but-tappable; the callback just returned)
-    enabled = has_rerun ~= nil and #other_actions > 0,
+    -- an explicit boolean: a nil would leak enabled = nil = Button's default
+    -- TRUE (dead-looking-but-tappable; the callback just returned)
+    enabled = (has_rerun and #other_actions > 0 or native_row ~= nil) and true or false,
     callback = function()
-      if not has_rerun or #other_actions == 0 then return end
+      local can_switch = has_rerun and #other_actions > 0
+      if not can_switch and not native_row then return end
 
       -- Helper to switch to a different action
       local function switchToAction(action)
@@ -2511,39 +2567,53 @@ function ChatGPTViewer:init()
         )
       end
 
-      -- If only one other action, switch directly
-      if #other_actions == 1 then
+      -- If only one other action and no other row, switch directly
+      if can_switch and #other_actions == 1 and not native_row then
         switchToAction(other_actions[1])
         return
       end
 
-      -- Show popup with other actions
+      -- The other actions, then KOReader's dictionary under a double line;
+      -- the list hangs from this button
       local action_dialog
       local action_buttons = {}
-      for _i, action in ipairs(other_actions) do
+      if can_switch then
+        for _i, action in ipairs(other_actions) do
+          table.insert(action_buttons, {{
+            text = action.text,
+            align = "left",
+            callback = function()
+              UIManager:close(action_dialog)
+              switchToAction(action)
+            end,
+          }})
+        end
+      end
+      if native_row then
+        if #action_buttons > 0 then table.insert(action_buttons, {}) end
         table.insert(action_buttons, {{
-          text = action.text,
+          text = native_row.text,
+          align = "left",
           callback = function()
+            -- this window stays: KOReader's opens over it
             UIManager:close(action_dialog)
-            switchToAction(action)
+            native_row.callback()
           end,
         }})
       end
-      table.insert(action_buttons, {{
-        text = _("Cancel"),
-        callback = function() UIManager:close(action_dialog) end,
-      }})
       action_dialog = ButtonDialog:new{
-        title = _("Dictionary Action"),
         buttons = action_buttons,
+        shrink_unneeded_width = true,
+        anchor = self:_anchorToButton("switch_action"),
       }
       UIManager:show(action_dialog)
     end,
     hold_callback = function()
       UIManager:show(Notification:new{
-        text = #other_actions > 0
+        text = (has_rerun and #other_actions > 0)
           and _("Switch to a different dictionary action")
-          or _("No other dictionary actions available"),
+          or (native_row and _("Open KOReader's dictionary for this word")
+            or _("No other dictionary actions available")),
         timeout = 2,
       })
     end,
@@ -2642,20 +2712,40 @@ function ChatGPTViewer:init()
     end,
   })
 
-  -- Translate Row 2: Open full chat button
-  table.insert(translate_button_row2, {
-    text = _("→ Chat"),
-    id = "expand_view",
-    callback = function()
-      self:expandToFullView()
-    end,
-    hold_callback = function()
-      UIManager:show(Notification:new{
-        text = _("Open full chat with all options"),
-        timeout = 2,
-      })
-    end,
-  })
+  -- Translate Row 2: Open full chat button. After a machine translation
+  -- (B785) no model has seen this text and there is no chat to go on with: a
+  -- reply typed there would hand the text to the AI provider unasked. The
+  -- button is the door to the model instead, through Translate's own run.
+  if self:isMachineTranslation() then
+    table.insert(translate_button_row2, {
+      text = _("With AI"),
+      id = "translate_with_ai",
+      enabled = self.configuration._rerun_action ~= nil,
+      callback = function()
+        self:translateAgainWithAI()
+      end,
+      hold_callback = function()
+        UIManager:show(Notification:new{
+          text = _("Translate this again with your AI model"),
+          timeout = 2,
+        })
+      end,
+    })
+  else
+    table.insert(translate_button_row2, {
+      text = _("→ Chat"),
+      id = "expand_view",
+      callback = function()
+        self:expandToFullView()
+      end,
+      hold_callback = function()
+        UIManager:show(Notification:new{
+          text = _("Open full chat with all options"),
+          timeout = 2,
+        })
+      end,
+    })
+  end
 
   -- Translate Row 2: Toggle Quote button
   -- ~= nil first: `X and X ~= ""` yields NIL (not false) when X is nil, and
@@ -2949,17 +3039,45 @@ function ChatGPTViewer:init()
         -- (B345 step 3) rides it and the chat's replies
         local function launch(run_variant)
           local input_text = chat_input:getInputText()
-          UIManager:close(chat_input)
-          if input_text and input_text ~= "" then
-            local launch_fn = artifact_viewer.on_launch_chat
-            artifact_viewer:onClose()
-            UIManager:scheduleIn(0.1, function()
-              launch_fn(input_text, run_variant)
-            end)
+          if not (input_text and input_text ~= "") then
+            UIManager:close(chat_input)
+            return
           end
+          -- Nothing closes before the chat's question about what this result
+          -- was built from is answered (B839): it is asked over this box, a
+          -- Cancel or a refusal leaves the typed words and the window as they
+          -- are, and a yes closes both and sends
+          chat_input:onCloseKeyboard()
+          artifact_viewer.on_launch_chat(input_text, run_variant, {
+            proceed = function()
+              UIManager:close(chat_input)
+              artifact_viewer:onClose()
+            end,
+            cancelled = function()
+              chat_input:onShowKeyboard()
+            end,
+          })
         end
         chat_input = InputDialog:new{
           title = self.launch_chat_title or _("Chat about this artifact"),
+          -- The gear (B806): your model, switched as in the main input
+          -- dialog (the chat does not exist yet), and Quick Settings
+          title_bar_left_icon = (artifact_viewer._plugin and artifact_viewer._plugin.settings)
+            and "appbar.settings" or nil,
+          title_bar_left_icon_tap_callback = function()
+            chat_input:onCloseKeyboard()
+            local gear_menu
+            gear_menu = ButtonDialog:new{
+              buttons = require("koassistant.ui.model_switch").gearRows(artifact_viewer._plugin, {
+                close = function() UIManager:close(gear_menu) end,
+              }),
+              shrink_unneeded_width = true,
+              anchor = function()
+                return chat_input.title_bar.left_button.image.dimen, true
+              end,
+            }
+            UIManager:show(gear_menu)
+          end,
           input = "",
           input_type = "text",
           input_hint = _("What would you like to discuss?"),
@@ -3370,10 +3488,15 @@ function ChatGPTViewer:askAnotherQuestion()
   local quick_on = cfg_features._session_quick_answer == true
   local quick_orig = cfg_features._quick_reply_orig
 
+  -- What the reply will be sent with (B806): the chat's model can be another
+  -- than the one it was started with, and what a chip says is not available
+  -- must be about the provider the reply goes to
+  local send_cfg = require("koassistant.ui.dialogs").replyView(cfg, self._plugin) or cfg
+
   -- Web toggle (state logic mirrors the viewer's row-2 web button)
   local ConfigHelper = require("koassistant.core.config_helper")
   local web_btn
-  if ConfigHelper:supportsWebSearch(cfg) then
+  if ConfigHelper:supportsWebSearch(send_cfg) then
     local web_state
     if self.session_web_search_override ~= nil then
       web_state = self.session_web_search_override
@@ -3407,7 +3530,7 @@ function ChatGPTViewer:askAnotherQuestion()
       callback = function()
         UIManager:show(InfoMessage:new{
           text = T(_("Web search isn't currently available for %1.\n\nSupported providers: %2."),
-            cfg.provider or _("this provider"),
+            send_cfg.provider or _("this provider"),
             ConfigHelper:getWebSearchProvidersLabel()),
         })
       end,
@@ -3436,7 +3559,7 @@ function ChatGPTViewer:askAnotherQuestion()
       }
     else
       local BookToolRunner = require("koassistant.tools.book_tool_runner")
-      local eligible, reason = BookToolRunner.sessionEligible(cfg, self._ui)
+      local eligible, reason = BookToolRunner.sessionEligible(send_cfg, self._ui)
       if not eligible then
         -- "no_book" is structural (nothing to search) — omit the button, like
         -- the input dialog does. Provider/consent blocks explain themselves.
@@ -3450,7 +3573,7 @@ function ChatGPTViewer:askAnotherQuestion()
                 msg = _("Book tools need \"Allow Text Extraction\" (Settings → Privacy & Data).")
               else
                 msg = T(_("Book tools aren't available for %1.\n\nThey need a provider and model that support tool calls (Test provider shows whether yours does)."),
-                  cfg.provider or _("this provider"))
+                  send_cfg.provider or _("this provider"))
               end
               UIManager:show(InfoMessage:new{ text = msg })
             end,
@@ -3620,6 +3743,23 @@ function ChatGPTViewer:askAnotherQuestion()
 
   input_dialog = InputDialog:new {
     title = _("Reply"),
+    -- The gear (B806): the model this reply goes to and Quick Settings, the
+    -- chat window's own two rows. A pick reopens the box with what was typed
+    -- (its buttons read the model)
+    title_bar_left_icon = current_instance:hasReplyModel() and "appbar.settings" or nil,
+    title_bar_left_icon_tap_callback = function()
+      input_dialog:onCloseKeyboard()
+      local gear_menu
+      gear_menu = ButtonDialog:new{
+        buttons = current_instance:chatGearRows(
+          function() UIManager:close(gear_menu) end, reopenWithDraft),
+        shrink_unneeded_width = true,
+        anchor = function()
+          return input_dialog.title_bar.left_button.image.dimen, true
+        end,
+      }
+      UIManager:show(gear_menu)
+    end,
     input = self.reply_draft or "",  -- Restore saved draft
     view_pos_callback = view_top and function(top_line_num, charpos)
       if top_line_num then
@@ -3676,6 +3816,12 @@ function ChatGPTViewer:askAnotherQuestion()
             local base
             if type(sm) == "table" and sm.provider and not sm.follow then
               base = sm
+            elseif type(sm) == "table" and sm.follow and current_instance._plugin
+                and current_instance._plugin.getCurrentProvider then
+              -- a chat told to follow the reader's model (its gear's Follow
+              -- global, a pick on the Global tab): that model is the base
+              base = { provider = current_instance._plugin:getCurrentProvider(),
+                model = current_instance._plugin:getCurrentModel() }
             elseif type(cfg_features._run_model) == "table" and cfg_features._run_model.provider then
               base = cfg_features._run_model
             else
@@ -4510,18 +4656,198 @@ end
 --- a quick drag over the clause looked the whole clause up: a run of more
 --- than four CJK characters is a selection, not a word.
 function ChatGPTViewer.isSingleWord(text)
-  if not text or text == "" then return false end
-  local tokens = 0
-  for _w in text:gmatch("%S+") do
-    tokens = tokens + 1
-    if tokens > 1 then return false end
+  return ChatGPTViewer.wordUnits(text) == 1
+end
+
+--- How many words a selection is, for the word-or-passage rule: one for
+--- every run of non-space characters, and a run that holds CJK characters
+--- counts one for every four of them (such text has no spaces between its
+--- words). 0 for no text.
+function ChatGPTViewer.wordUnits(text)
+  if type(text) ~= "string" then return 0 end
+  local units = 0
+  for token in text:gmatch("%S+") do
+    local cjk = 0
+    for _c in token:gmatch("[\227-\237][\128-\191][\128-\191]") do cjk = cjk + 1 end
+    units = units + math.max(1, math.ceil(cjk / 4))
   end
-  local cjk = 0
-  for _c in text:gmatch("[\227-\237][\128-\191][\128-\191]") do
-    cjk = cjk + 1
-    if cjk > 4 then return false end
+  return units
+end
+
+-- Characters that are no letters, as inclusive code point ranges: digits,
+-- punctuation, marks that only sit on a letter, symbols, and the private
+-- ranges fonts put their own glyphs in. Not a Unicode table: the blocks a
+-- held "word" without a letter is made of in the scripts readers use.
+local NO_LETTER = {
+  { 0x0080, 0x00BF }, { 0x00D7, 0x00D7 }, { 0x00F7, 0x00F7 },
+  { 0x02B9, 0x036F },                     -- modifier marks, combining marks
+  { 0x0591, 0x05C7 },                     -- Hebrew points and marks
+  { 0x0600, 0x061F },                     -- Arabic signs and punctuation
+  { 0x064B, 0x066D }, { 0x0670, 0x0670 }, -- Arabic marks, digits, number signs
+  { 0x06D4, 0x06D4 }, { 0x06D6, 0x06ED }, -- Arabic full stop, Quranic marks, the end of an ayah
+  { 0x06F0, 0x06F9 },                     -- Eastern Arabic digits
+  { 0x0964, 0x096F }, { 0x09E6, 0x09EF }, { 0x0A66, 0x0A6F }, { 0x0AE6, 0x0AEF },
+  { 0x0BE6, 0x0BEF }, { 0x0C66, 0x0C6F }, { 0x0CE6, 0x0CEF }, { 0x0D66, 0x0D6F },
+  { 0x0E50, 0x0E5B }, { 0x0F20, 0x0F33 }, -- the Indic scripts', Thai and Tibetan digits
+  { 0x2000, 0x2BFF }, { 0x2E00, 0x2E7F }, -- punctuation, symbols, arrows, shapes
+  { 0x3000, 0x303F },                     -- CJK punctuation
+  { 0xE000, 0xF8FF },                     -- private use (a font's own glyphs)
+  { 0xFD3E, 0xFD3F },                     -- ornate parentheses
+  { 0xFE00, 0xFE6F }, { 0xFF00, 0xFF20 }, { 0xFF3B, 0xFF40 }, { 0xFF5B, 0xFF65 },
+  { 0xFFF0, 0xFFFF },
+  { 0x1D7CE, 0x1D7FF }, { 0x1F000, 0x1FAFF }, { 0xF0000, 0x10FFFF },
+}
+
+--- Whether a text holds at least one letter: something a dictionary action
+--- can be asked about. A number, a mark, a symbol or a glyph from a font's
+--- private range alone is none ("12", "٢", "﴿٧﴾", "—"). Pure. The dictionary
+--- bypass leaves such a "word" to KOReader's own lookup (main.lua).
+--- @param text string|nil
+--- @return boolean
+function ChatGPTViewer.hasLetter(text)
+  if type(text) ~= "string" then return false end
+  if text:find("%a") then return true end
+  for ch in text:gmatch("[\194-\244][\128-\191]*") do
+    local b1 = ch:byte(1)
+    local code
+    if b1 < 0xE0 then
+      code = (b1 % 0x20) * 0x40 + ((ch:byte(2) or 0x80) % 0x40)
+    elseif b1 < 0xF0 then
+      code = (b1 % 0x10) * 0x1000 + ((ch:byte(2) or 0x80) % 0x40) * 0x40 + ((ch:byte(3) or 0x80) % 0x40)
+    else
+      code = (b1 % 0x08) * 0x40000 + ((ch:byte(2) or 0x80) % 0x40) * 0x1000
+        + ((ch:byte(3) or 0x80) % 0x40) * 0x40 + ((ch:byte(4) or 0x80) % 0x40)
+    end
+    local letter = true
+    for _i, range in ipairs(NO_LETTER) do
+      if code >= range[1] and code <= range[2] then
+        letter = false
+        break
+      end
+    end
+    if letter then return true end
   end
-  return tokens == 1
+  return false
+end
+
+--- Whether a selection is looked up as a word (the dictionary flow) and not
+--- handled as a passage: one word, or up to the number of words the reader
+--- set (features.short_selection_words: Highlight Settings, Short Selections
+--- as a Word; off = one). THE rule for a selection in the book (the highlight
+--- menu's wrapper in main.lua), a selection inside a KOAssistant window or
+--- one of KOReader's viewers, and the rows that open KOReader's dictionary.
+function ChatGPTViewer.countsAsWord(text, features)
+  local limit = tonumber(features and features.short_selection_words) or 1
+  if limit < 1 then limit = 1 end
+  local units = ChatGPTViewer.wordUnits(text)
+  return units >= 1 and units <= limit
+end
+
+--- KOReader's own dictionary window for a word, whatever the dictionary
+--- bypass and the X-Ray intercept are set to: the door from KOAssistant's
+--- answers back to the dictionaries the reader installed. The mark is the one
+--- the bypass's wrapper reads for a pick of KOReader's dictionary by name (it
+--- hands that one lookup to KOReader's own function); cleared here as well,
+--- for a reader with no wrapper installed.
+--- @param word string
+--- @param ui table|nil the caller's UI (the live reader or file browser is used where there is one)
+--- @param selection table|nil the passage in the book the answer belongs to
+---   ({ pos0, pos1, text, ... }): KOReader's window can then keep its own
+---   definition on it ("+Note"; DictButtons.takeKeepSelection takes it over
+---   when the window is built, which is after this call returns)
+--- @return boolean whether a lookup was started
+function ChatGPTViewer.lookupNative(word, ui, selection)
+  local live = ChatGPTViewer.liveUI(ui)
+  local dict = live and live.dictionary
+  if not dict or type(word) ~= "string" or not word:find("%S") then return false end
+  dict._koassistant_explicit_dictionary = true
+  dict._koassistant_keep_selection = type(selection) == "table" and selection or nil
+  dict:onLookupWord(word, false)
+  dict._koassistant_explicit_dictionary = nil
+  return true
+end
+
+--- The word this answer is about, added to KOReader's Vocabulary builder by
+--- hand: the +Vocab button of the dictionary windows and the row of the minimal
+--- popup's mark (B827). The builder is handed the word alone and reads the
+--- sentence around it itself, from the selection KOReader holds at that moment
+--- (B823), which is long gone when a reader taps here: where this window knows
+--- the word's place in the book (`selection_data`) and KOReader holds no
+--- selection, the place is lent to it for that one call, so the word is stored
+--- with its sentence (B582).
+--- @return boolean added, string the word as stored, or "unavailable" (no builder)
+function ChatGPTViewer:addToVocabulary()
+  local word = self.original_highlighted_text
+  if type(word) ~= "string" or word == "" then return false end
+  local reader_ui = require("apps/reader/readerui").instance
+  -- The builder is a plugin: with it disabled nothing takes the event.
+  -- KOReader registers a plugin on the reader under its FOLDER name
+  -- (PluginLoader overwrites the module's own `name`), so the
+  -- Vocabulary builder is ui.vocabbuilder, never ui.vocabulary_builder
+  if not (reader_ui and reader_ui.vocabbuilder) then return false, "unavailable" end
+  -- KOReader's own lookups clean the word first (edge punctuation, a
+  -- possessive 's, an elision); a run from the highlight menu hands
+  -- the raw selection over, so clean it before it is stored
+  if reader_ui.dictionary then
+    word = reader_ui.dictionary:cleanSelection(word)
+  end
+  local book_title = (reader_ui.doc_props and reader_ui.doc_props.display_title) or _("AI Dictionary lookup")
+  local place = self.selection_data
+  local hl = reader_ui.highlight
+  local lent = false
+  if hl and hl.selected_text == nil and type(place) == "table" and place.pos0 and place.pos1 then
+    hl.selected_text = { text = place.text or self.original_highlighted_text, pos0 = place.pos0, pos1 = place.pos1 }
+    lent = true
+  end
+  local Event = require("ui/event")
+  local ok, problem = pcall(reader_ui.handleEvent, reader_ui, Event:new("WordLookedUp", word, book_title, true))
+  -- KOReader reads a tap while it holds a selection as that selection's end:
+  -- the place goes back before anything else can happen
+  if lent then hl.selected_text = nil end
+  if not ok then error(problem, 0) end
+  self._vocab_word_added = true
+  return true, word
+end
+
+--- The row that adds the word to the Vocabulary builder, for a menu that
+--- belongs to this answer (the minimal popup's mark): a dictionary answer
+--- about a word, with the builder there, the word not added yet. nil otherwise.
+--- @return table|nil { text, callback }
+function ChatGPTViewer:vocabularyRow()
+  local features = self.configuration and self.configuration.features or {}
+  if self:noteKind() ~= "dictionary" then return nil end
+  if features.vocab_word_auto_added or self._vocab_word_added then return nil end
+  if not ChatGPTViewer.countsAsWord(self.original_highlighted_text, features) then return nil end
+  local reader_ui = require("apps/reader/readerui").instance
+  if not (reader_ui and reader_ui.vocabbuilder) then return nil end
+  return {
+    text = _("Add to vocabulary builder"),
+    callback = function()
+      local added, word = self:addToVocabulary()
+      if added then
+        UIManager:show(Notification:new{
+          text = T(_("Added '%1' to vocabulary"), word),
+          timeout = 2,
+        })
+      end
+    end,
+  }
+end
+
+--- The row that opens KOReader's dictionary for what an answer is about, where
+--- that text counts as a word (one name on every surface that offers it: the
+--- dictionary windows' action list, the minimal popup's mark, a saved note's
+--- menu). nil for a passage, or with no dictionary to open.
+--- @param selection table|nil the passage the answer belongs to (lookupNative)
+--- @return table|nil { text, callback }
+function ChatGPTViewer.nativeDictionaryRow(word, features, ui, selection)
+  if not ChatGPTViewer.countsAsWord(word, features) then return nil end
+  local live = ChatGPTViewer.liveUI(ui)
+  if not (live and live.dictionary) then return nil end
+  return {
+    text = _("Open KOReader's dictionary"),
+    callback = function() ChatGPTViewer.lookupNative(word, ui, selection) end,
+  }
 end
 
 --- @param elsewhere table|nil the selection was made in another window that
@@ -4535,8 +4861,9 @@ function ChatGPTViewer:handleTextSelection(text, hold_duration, start_idx, end_i
     return
   end
 
-  if ChatGPTViewer.isSingleWord(text) and not ChatGPTViewer.isLongHold(hold_duration) then
-    -- Single word + short hold: auto dictionary lookup (fast path)
+  if ChatGPTViewer.countsAsWord(text, self.configuration and self.configuration.features)
+      and not ChatGPTViewer.isLongHold(hold_duration) then
+    -- A word (one, or up to the reader's number) + short hold: dictionary lookup
     local ui = ChatGPTViewer.liveUI(self._ui or (self.configuration and self.configuration._rerun_ui))
     if ui and ui.dictionary then
       ui.dictionary._koassistant_non_reader_lookup = true
@@ -4545,11 +4872,19 @@ function ChatGPTViewer:handleTextSelection(text, hold_duration, start_idx, end_i
       local book = self.configuration and self.configuration.document_path
       if book == "__GENERAL_CHATS__" or book == "__LIBRARY_CHATS__" then book = nil end
       ui.dictionary._koassistant_lookup_book = book
-      ui.dictionary:onLookupWord(text)
-      if elsewhere and elsewhere.clear_highlight then
-        elsewhere.clear_highlight()
-      else
-        self:clearTextHighlight()
+      -- The bypass's answer is shown beside the word where it stands in this
+      -- window, the word kept marked meanwhile (B819); a lookup nobody takes
+      -- over (KOReader's own dictionary) clears the mark at once, as before
+      local clear = elsewhere and elsewhere.clear_highlight or function() self:clearTextHighlight() end
+      local boxes = elsewhere and elsewhere.boxes
+      if not elsewhere then boxes = ChatGPTViewer.selectionBoxes(self:_selectionWidget()) end
+      -- (what this window is and what stands around the word: a run that
+      -- takes the lookup over gets the word's sentence from here, B857)
+      local widget = (elsewhere and elsewhere.widget) or (not elsewhere and self:_selectionWidget() or nil)
+      if not ChatGPTViewer.lookupFromWindow(ui.dictionary, ChatGPTViewer.windowSelection(boxes, clear), function()
+        ui.dictionary:onLookupWord(text)
+      end, ChatGPTViewer.windowAt(ChatGPTViewer.windowDescription(self), widget, text)) then
+        clear()
       end
       return
     end
@@ -4561,7 +4896,7 @@ end
 
 function ChatGPTViewer:showTextSelectionPopup(text, elsewhere)
   local ui = self._ui or (self.configuration and self.configuration._rerun_ui)
-  local document_path = self.configuration and self.configuration.document_path
+  local document_path = ChatGPTViewer.ownerPath(self)
   local plugin = self._plugin
   local self_ref = self
 
@@ -4581,22 +4916,245 @@ function ChatGPTViewer:showTextSelectionPopup(text, elsewhere)
       self_ref:appendSelectionToNotebook(selected_text)
     end,
     add_to_reply = add_to_reply,
+    save_selection = (self.canKeepNote and self:canKeepNote()) and function(selected_text)
+      self_ref:keepPartAsNote(selected_text)
+    end or nil,
     clear_highlight = elsewhere and elsewhere.clear_highlight or function()
       self_ref:clearTextHighlight()
     end,
+    -- where the selection stands on the screen (B819): this window's own, or
+    -- the other window's that showed this chat's text
+    selection_boxes = (elsewhere and elsewhere.boxes)
+      or (not elsewhere and ChatGPTViewer.selectionBoxes(self:_selectionWidget()) or nil),
+    -- the widget that draws the text and its selection (Select, Select all: B841)
+    text_widget = (elsewhere and elsewhere.widget) or (not elsewhere and self:_selectionWidget() or nil),
+    -- what this window is, for a chat about the selection (B824)
+    window = ChatGPTViewer.windowDescription(self),
   })
+end
+
+--- This window's text as plain words (the Plain Text view's own, else the
+--- Markdown taken out), for a chat about a selection made in it
+function ChatGPTViewer:windowText()
+  local tw = self.scroll_text_w and self.scroll_text_w.text_widget
+  if tw and type(tw.text) == "string" then return tw.text end
+  local ok, plain = pcall(stripMarkdown, self.text or "")
+  plain = ok and type(plain) == "string" and plain or (self.text or "")
+  -- (the marks the plain-text widget takes out itself: bold on and off)
+  return (plain:gsub("\239\191[\177-\179]", ""))
+end
+
+--- What this window is, as a chat about text selected in it needs it
+--- (koassistant/ui/window_chat.lua): a chat or a saved result, its text, and
+--- the kinds of the reader's data that text was made from (what the chat was
+--- given; a saved result's stamps).
+function ChatGPTViewer:windowDescription()
+  -- (a window built to draw something else says what it is: an entry of the
+  -- reader's dictionary in the Minimal Popup, B832)
+  if type(self.describe_window) == "function" then return self.describe_window() end
+  local self_ref = self
+  local window = { text = function() return ChatGPTViewer.windowText(self_ref) end }
+  if self.simple_view then
+    window.kind = "saved_result"
+    window.title = self.cache_type_name or self.title
+    if self._artifact_file and self._artifact_key then
+      local ok, entry = pcall(function()
+        return require("koassistant.artifacts.action_cache").get(self_ref._artifact_file, self_ref._artifact_key)
+      end)
+      if ok and type(entry) == "table" then
+        window.kinds = require("koassistant.request.privacy_gates").stampedList(entry)
+      end
+    end
+  else
+    window.kind = "chat"
+    local history = self._message_history or self.original_history
+    window.kinds = type(history) == "table" and history.data_kinds or nil
+    -- (who answered this chat: its text is nothing new to that provider,
+    -- WindowChat.knownTo)
+    window.provider = type(history) == "table" and history.provider or nil
+  end
+  return window
+end
+
+--- The widget that draws this window's text and its selection
+-- (ScrollHtmlWidget holds htmlbox_widget, ScrollTextWidget text_widget)
+function ChatGPTViewer:_selectionWidget()
+  local scroll = self.scroll_text_w
+  return scroll and (scroll.htmlbox_widget or scroll.text_widget) or nil
 end
 
 --- Clear text selection highlight from the scroll widget
 function ChatGPTViewer:clearTextHighlight()
-  if not self.scroll_text_w then return end
-  -- ScrollHtmlWidget uses htmlbox_widget, ScrollTextWidget uses text_widget
-  local inner = self.scroll_text_w.htmlbox_widget or self.scroll_text_w.text_widget
+  local inner = self:_selectionWidget()
   if inner and inner.clearHighlight then
     if inner:clearHighlight() then
       inner:redrawHighlight()
     end
   end
+end
+
+--- The selection a text widget shows, as rectangles on the screen, top one
+--- first: what an answer about text selected INSIDE a window stands beside
+--- (B819; in the book the selection's own boxes serve). Both of KOReader's
+--- text widgets, the plain one and the HTML one, keep the rectangles they
+--- darken (`highlight_rects`, in their own coordinates); a KOReader older
+--- than 2025.04 keeps the hold's two points alone, which give the lines the
+--- finger touched. Pure.
+--- @param inner table|nil the text widget itself (not its scrolling container)
+--- @param line_h number|nil a line's height where the widget does not say (the two-point case)
+--- @return table|nil { { x, y, w, h }, ... }; nil = the place is not known
+function ChatGPTViewer.selectionBoxes(inner, line_h)
+  local d = type(inner) == "table" and inner.dimen or nil
+  if type(d) ~= "table" or type(d.x) ~= "number" or type(d.y) ~= "number" then return nil end
+  local out = {}
+  if type(inner.highlight_rects) == "table" then
+    for _idx, r in ipairs(inner.highlight_rects) do
+      if type(r) == "table" and type(r.x) == "number" and type(r.y) == "number"
+          and type(r.w) == "number" and type(r.h) == "number" and r.w > 0 and r.h > 0 then
+        out[#out + 1] = { x = d.x + r.x, y = d.y + r.y, w = r.w, h = r.h }
+      end
+    end
+  end
+  if #out == 0 then
+    local a, b = inner.hold_start_pos, inner.hold_end_pos
+    local w = tonumber(d.w)
+    if type(a) ~= "table" or type(b) ~= "table" or type(a.y) ~= "number" or type(b.y) ~= "number"
+        or not w or w <= 0 then
+      return nil
+    end
+    local h = tonumber(inner.line_height_px) or tonumber(line_h) or 0
+    if h <= 0 then return nil end
+    for _idx, point in ipairs({ a, b }) do
+      out[#out + 1] = { x = d.x, y = d.y + math.floor(point.y - h / 2), w = w, h = h }
+    end
+  end
+  table.sort(out, function(p, q)
+    if p.y ~= q.y then return p.y < q.y end
+    return p.x < q.x
+  end)
+  return out
+end
+
+--- A selection made inside a window, for the run or the lookup it starts:
+--- where it stands on the screen, and the ONE way its mark in that window
+--- comes off. Whoever ends up with it calls `clear` (the dispatch for a run
+--- that is no popup run, the popup that shows the answer when it closes, the
+--- full window that opens instead, a run that ends with no answer), any
+--- number of times. nil where the place is not known: the caller then clears
+--- the mark at once, as every window did before.
+--- @param boxes table|nil ChatGPTViewer.selectionBoxes'
+--- @param clear function|nil takes the window's mark off
+--- @return table|nil { boxes, clear }
+function ChatGPTViewer.windowSelection(boxes, clear)
+  if type(boxes) ~= "table" or #boxes == 0 then return nil end
+  local done = false
+  return {
+    boxes = boxes,
+    clear = function()
+      if done then return end
+      done = true
+      -- (the window may be gone by now, rebuilt for a turned screen while
+      -- the answer was on its way: its mark went with it, and a clear that
+      -- fails must not take the answer's own window down)
+      if clear then
+        local ok, err = pcall(clear)
+        if not ok then logger.dbg("KOAssistant: a window's selection mark was not cleared:", tostring(err)) end
+      end
+    end,
+  }
+end
+
+--- A window's description for ONE selection in it: what the window handed
+--- over, plus the words its text widget shows right before and right after
+--- the selection (B857). A window's text can hold the selected words more
+--- than once (a held word, mostly); the neighbours say which place the
+--- finger was on, so the sentence sent along as context is that one's. A
+--- copy: the window's own table is the window's.
+--- @param window table|nil
+--- @param inner table|nil the widget that draws the text and its selection
+--- @param word string|nil the selected text, where the description is handed
+---   on with a lookup (it is then good for that word alone)
+--- @return table|nil
+function ChatGPTViewer.windowAt(window, inner, word)
+  if type(window) ~= "table" then return nil end
+  local at = {}
+  for k, v in pairs(window) do at[k] = v end
+  -- (with no widget at hand the description keeps the neighbours it has)
+  if inner then at.around = require("koassistant.ui.selection_extend").around(inner) end
+  -- (handed on with a lookup: for that word, now)
+  at.for_word = word
+  at.at = word and os.time() or nil
+  return at
+end
+
+--- A dictionary lookup of text selected inside a window: the reader's
+--- dictionary flow is told where the text stands (`_koassistant_lookup_place`,
+--- which the dictionary bypass takes for its run: main.lua), for this one
+--- call, whatever the lookup does, and what window it stands in
+--- (`_koassistant_lookup_window`, ChatGPTViewer.windowAt's: the bypass's run,
+--- or a button of KOReader's dictionary window that opens for the word, gets
+--- the word's sentence from that window's text, B857). The description stays
+--- on the dictionary module for a lookup that becomes KOReader's own window,
+--- which takes it over when its buttons are built; main.lua's wrappers drop
+--- what nobody took.
+--- @param dict table the dictionary module the lookup goes through
+--- @param selection table|nil ChatGPTViewer.windowSelection's
+--- @param lookup function starts the lookup
+--- KOReader looks the word up off the main loop and is handed the word
+--- alone: where the word stands goes along too (`_koassistant_lookup_spot`,
+--- for this word, now), for the definition shown beside it in the Minimal
+--- Popup (DictPopup.take, B832), and is dropped when a run takes the lookup.
+--- @param window table|nil ChatGPTViewer.windowAt's
+--- @param word string|nil the selected word, where no window description says it
+--- @return boolean a run took the selection over: it takes the window's mark
+---   off when it ends. false = nobody did (KOReader's own dictionary window,
+---   an X-Ray card, no place known): the mark is still the caller's
+function ChatGPTViewer.lookupFromWindow(dict, selection, lookup, window, word)
+  dict._koassistant_lookup_place = selection
+  dict._koassistant_lookup_window = window
+  word = word or (type(window) == "table" and window.for_word) or nil
+  dict._koassistant_lookup_spot = selection and type(word) == "string"
+    and { boxes = selection.boxes, word = word, at = os.time() } or nil
+  local ok, err = pcall(lookup)
+  local taken = selection ~= nil and dict._koassistant_lookup_place == nil
+  dict._koassistant_lookup_place = nil
+  if taken then dict._koassistant_lookup_spot = nil end
+  if not ok then
+    dict._koassistant_lookup_window = nil
+    dict._koassistant_lookup_spot = nil
+    error(err, 0)
+  end
+  return taken
+end
+
+--- The configuration a run started from a window's selection menu goes out
+--- with: the reader's settings as they are NOW, on a copy of the run's own
+--- (B820). The window's configuration is the copy its own request was made
+--- with: a run built on it went out with the Minimal Popup's view, the
+--- translator and the model of the moment that chat was started, whatever the
+--- reader had changed since with the chat open (its gear leads to Quick
+--- Settings), and after a reply on a model of the chat's own it went to that
+--- model. Nothing of the window is needed: the text is the selection's, and
+--- the run is a new one, as a highlight action's is (the same copy and scrub
+--- as the highlight bypass's).
+--- @param plugin table|nil the plugin instance (its configuration is the shared one)
+--- @param fallback table|nil the window's configuration, for a caller with no plugin
+--- @return table a configuration of the run's own, with its own features table
+function ChatGPTViewer.selectionRunConfig(plugin, fallback)
+  local base = plugin and plugin.configuration
+  if base and plugin.updateConfigFromSettings then
+    plugin:updateConfigFromSettings()
+  end
+  base = base or fallback or {}
+  local cfg = {}
+  for k, v in pairs(base) do cfg[k] = v end
+  cfg.features = {}
+  for k, v in pairs(base.features or {}) do cfg.features[k] = v end
+  -- whatever context the last dialog left on the shared table is not this run's
+  if plugin and plugin._scrubContextFeatures then
+    plugin:_scrubContextFeatures(cfg.features)
+  end
+  return cfg
 end
 
 --- The UI a word selected in a plugin window is looked up in: the reader or
@@ -4630,12 +5188,184 @@ function ChatGPTViewer.isLongHold(hold_duration)
   return hold_duration >= time.ms(threshold_ms * 2)
 end
 
+--- Whose a run started from a window's selection menu is (B829): the book the
+--- window belongs to, whatever book is open (an X-Ray, a saved result or a
+--- chat of another book; a window KOReader opened over a book hands that
+--- book), or, for a general or a library chat's window, no book at all and
+--- that chat store. Pure.
+--- @param document_path string|nil what the window handed the menu
+--- @return table { book = path|nil, store = "__GENERAL_CHATS__"|"__LIBRARY_CHATS__"|nil }
+function ChatGPTViewer.selectionOwner(document_path)
+  if document_path == "__GENERAL_CHATS__" or document_path == "__LIBRARY_CHATS__" then
+    return { store = document_path }
+  end
+  if type(document_path) == "string" and document_path ~= "" then
+    return { book = document_path }
+  end
+  return {}
+end
+
+--- The owner a run's configuration carries (B829), written in one place: the
+--- per-book settings, the saved chat and the answer's own window all follow
+--- it (BookSettings.highlightRunBook, the dialogs module's executeDirectAction).
+--- A window that handed no owner leaves the configuration as it is: the run
+--- is the open book's, as a highlight's is.
+--- @param cfg table the run's own configuration (never the shared one)
+--- @param owner table ChatGPTViewer.selectionOwner's
+function ChatGPTViewer.applySelectionOwner(cfg, owner)
+  if owner.book then
+    cfg.features._xray_entry_book = owner.book
+    cfg.document_path = owner.book
+  elseif owner.store then
+    cfg.features._xray_entry_book = false
+    cfg.document_path = owner.store
+  else
+    cfg.features._xray_entry_book = nil
+    cfg.document_path = nil
+  end
+end
+
+--- The book this window belongs to, as its selection menu and the windows
+--- opened from it take it (B829): the chat's own book, or the store of a chat
+--- that belongs to none (a general or a library chat names its store only
+--- once it is saved or continued; its context says so from the start).
+--- @return string|nil
+function ChatGPTViewer:ownerPath()
+  local cfg = self.configuration
+  if type(cfg) ~= "table" then return nil end
+  if cfg.document_path then return cfg.document_path end
+  local f = cfg.features or {}
+  if f.is_general_context then return "__GENERAL_CHATS__" end
+  if f.is_library_context then return "__LIBRARY_CHATS__" end
+  return nil
+end
+
+--- Whose a window is that names no owner itself (B829): the nearest window
+--- under it that does. KOReader's own windows carry no book (its dictionary
+--- and Wikipedia window, a footnote popup, a text viewer); one opened from a
+--- chat, an X-Ray or a saved result of ANOTHER book than the open one, or
+--- from a general chat, belongs with that window, and so does everything
+--- opened from there in turn (the maintainer, 2026-12-03: "once a book's
+--- owned window is opened, the rest belongs to it"). A window names its owner
+--- with an `ownerPath()` of its own (every chat window), with
+--- `_koassistant_owner` (a KOReader window the plugin opened for a book: an
+--- X-Ray entry's page) or with the book a lookup carried
+--- (`_koassistant_lookup_book`, KOReader's dictionary window).
+--- @param widget table|nil the window asked about; nil = from the window on top
+--- @return string|nil the owner as a window hands it to its menu (a book's
+---   path, or a chat store's sentinel); nil = nobody under it says, so the
+---   open book's, as before
+function ChatGPTViewer.ownerUnder(widget)
+  local stack = UIManager._window_stack
+  if type(stack) ~= "table" then return nil end
+  local from = #stack
+  if widget then
+    for i = #stack, 1, -1 do
+      if stack[i].widget == widget then
+        from = i - 1
+        break
+      end
+    end
+  end
+  for i = from, 1, -1 do
+    local w = stack[i].widget
+    if type(w) == "table" then
+      local owner
+      if type(w.ownerPath) == "function" then
+        owner = w:ownerPath()
+      else
+        owner = w._koassistant_owner or w._koassistant_lookup_book
+      end
+      if type(owner) == "string" and owner ~= "" then return owner end
+    end
+  end
+  return nil
+end
+
+--- The action rows a selection's menu offers (B824), in the reader's order:
+--- the highlight actions of the menu's own list (Menus & Buttons, Selection
+--- Menu Actions; `ActionService:getSelectionMenuActions`: until the reader
+--- changes it, Translate and then the Minimal Popup's other actions by name),
+--- each enabled, a request, with nothing to type, and none that needs the
+--- open book where the open book is not the window's (no book open, another
+--- book's window, a general chat's: B829). Translate is the reader's edited
+--- copy, the shipped one only where the service has none (B438). A label a
+--- row of the menu already has is told apart by the plugin's mark
+--- ("Dictionary" is KOReader's lookup there).
+--- @param plugin table|nil
+--- @param ui table|nil
+--- @param taken table|nil the rows the menu already has ({ text = ... })
+--- @param owner table|nil ChatGPTViewer.selectionOwner's (nil = the open book's)
+--- @return table { { action, text }, ... }
+function ChatGPTViewer.selectionActionRows(plugin, ui, taken, owner)
+  local rows = {}
+  if not (plugin and ui) then return rows end
+  local service = plugin.action_service
+  local list
+  if service and service.getSelectionMenuActions and plugin.settings then
+    list = service:getSelectionMenuActions()
+  else
+    list = { "translate" }
+  end
+  local labels = {}
+  for _idx, button in ipairs(taken or {}) do
+    if button.text then labels[button.text] = true end
+  end
+  local owner_is_open = ui.document ~= nil
+    and not (owner and (owner.store or (owner.book and owner.book ~= ui.document.file)))
+  local offered = {}
+  if service and service.getAllActions then
+    local ActionService = require("koassistant.prompts.action_service")
+    for _idx, action in ipairs(service:getAllActions("highlight", false, owner_is_open) or {}) do
+      if ActionService.fitsSelectionMenu(action) then offered[action.id] = action end
+    end
+  end
+  for _idx, id in ipairs(list) do
+    local action, label = offered[id], nil
+    if id == Constants.SELECTION_MENU_CHAT_ID then
+      -- no action: the input window on the selection (B824 step 3), under
+      -- the name the same door has in the book's highlight menu (the
+      -- maintainer, 2026-12-06; "Chat about this" is the button for a whole
+      -- entry or result)
+      rows[#rows + 1] = { chat = true, text = _("Chat/Action") }
+    end
+    if id == "translate" then
+      action = (service and service.getAction and service:getAction("highlight", "translate"))
+        or require("koassistant.prompts.actions").getById("translate")
+      label = _("Translate")
+    end
+    if action then
+      label = label or action.text or id
+      if labels[label] then label = Constants.koaLabel(label) end
+      labels[label] = true
+      rows[#rows + 1] = { action = action, text = label }
+    end
+  end
+  return rows
+end
+
 --- Shared text selection popup builder. Used by ChatGPTViewer and X-Ray browser.
 --- @param text string Selected text
 --- @param opts table Options: ui, plugin, document_path, configuration, append_to_notebook, add_to_reply, clear_highlight
 function ChatGPTViewer.buildTextSelectionPopup(text, opts)
   local ui = opts.ui
   local plugin = opts.plugin
+  -- The selected words as the window's own text writes them, where the
+  -- window handed that text over: KOReader's HTML widget gives a selection
+  -- as the words it drew, joined by spaces (a word broken at a line's end
+  -- with its hyphen, a word ended after a typographic apostrophe in two)
+  if opts.window then
+    -- (with what stands around the selection: words the window's text holds
+    -- more than once are found where the finger was, B857; the whole text
+    -- has no neighbours)
+    local at = ChatGPTViewer.windowAt(opts.window, opts.text_widget)
+    if opts.all_selected then at.around = nil end
+    local own = {}
+    for k, v in pairs(opts) do own[k] = v end
+    own.window = at
+    opts = own
+    text = require("koassistant.ui.window_chat").asWritten(opts.window, text)
+  end
   local document_path = opts.document_path
   local clear_highlight = opts.clear_highlight
   -- Real book path only — chat stores use sentinel paths
@@ -4653,6 +5383,58 @@ function ChatGPTViewer.buildTextSelectionPopup(text, opts)
     end
     if clear_highlight then clear_highlight() end
   end
+  -- Where the selection stands on the screen, with the one way its mark comes
+  -- off (B819): for the two rows whose answer can be a popup beside it. The
+  -- other rows clear the mark as they close the popup.
+  local selection = ChatGPTViewer.windowSelection(opts.selection_boxes, clear_highlight)
+
+  -- Select and Select all (B841): the selection made longer than one hold
+  -- makes it. Select is KOReader's own word and way for a book's page: the
+  -- selection stays, the reader scrolls this window and holds a word, and
+  -- the menu opens again on everything between (the widget hands the
+  -- window's own callback the joined text, koassistant/ui/selection_extend.lua).
+  -- Select all opens the menu again on the window's whole text.
+  local select_row
+  do
+    local SelectionExtend = require("koassistant.ui.selection_extend")
+    local inner = opts.text_widget
+    if inner and not opts.all_selected and SelectionExtend.canAll(inner) then
+      select_row = {}
+      if SelectionExtend.can(inner) then
+        select_row[#select_row + 1] = {
+          text = _("Select"),
+          callback = function()
+            -- the menu goes, the mark stays: the next hold here ends the selection
+            if dialog_ref.dialog then UIManager:close(dialog_ref.dialog) end
+            if SelectionExtend.start(inner) then
+              UIManager:show(Notification:new{
+                text = _("Scroll if needed, then hold the word where the selection should end."),
+                timeout = 4,
+              })
+            elseif clear_highlight then
+              clear_highlight()
+            end
+          end,
+        }
+      end
+      select_row[#select_row + 1] = {
+        text = _("Select all"),
+        callback = function()
+          if dialog_ref.dialog then UIManager:close(dialog_ref.dialog) end
+          local all = SelectionExtend.all(inner)
+          if not all then
+            if clear_highlight then clear_highlight() end
+            return
+          end
+          local again = {}
+          for k, v in pairs(opts) do again[k] = v end
+          again.selection_boxes = ChatGPTViewer.selectionBoxes(inner)
+          again.all_selected = true
+          ChatGPTViewer.buildTextSelectionPopup(all, again)
+        end,
+      }
+    end
+  end
 
   -- Copy
   table.insert(flat_buttons, {
@@ -4668,16 +5450,39 @@ function ChatGPTViewer.buildTextSelectionPopup(text, opts)
     end,
   })
 
+  -- Save Selection to Note (B790): the selected part alone becomes the note
+  -- of the word or passage the answer is about (a card wants three words of a
+  -- definition, not the entry). Offered by a window that has such a place:
+  -- a chat, dictionary or translate window with its selection, KOReader's own
+  -- dictionary window after a lookup in the book.
+  if opts.save_selection then
+    table.insert(flat_buttons, {
+      text = _("Save Selection to Note"),
+      callback = function()
+        close_and_clear()
+        opts.save_selection(text)
+      end,
+    })
+  end
+
   -- Dictionary and Wikipedia: the live UI (B341), resolved when the row is
   -- tapped; the actions below keep the window's own
   local lookup_ui = ChatGPTViewer.liveUI(ui)
+  -- The actions' UI: the window's own, and for a window that has none
+  -- (another book's X-Ray page, most saved-result windows) the reader or file
+  -- browser on screen. Such a window offered no action row at all; whose the
+  -- run is does not rest on the UI (B829: the owner the window handed over)
+  local run_ui = ui or lookup_ui
   if lookup_ui and lookup_ui.dictionary then
     table.insert(flat_buttons, {
       text = _("Dictionary"),
       callback = function()
-        close_and_clear()
         local dui = ChatGPTViewer.liveUI(ui)
-        if not (dui and dui.dictionary) then return end
+        if not (dui and dui.dictionary) then
+          close_and_clear()
+          return
+        end
+        if dialog_ref.dialog then UIManager:close(dialog_ref.dialog) end
         dui.dictionary._koassistant_non_reader_lookup = true
         -- Carry the surface's own book for bypass / dict-popup X-Ray lookups
         dui.dictionary._koassistant_lookup_book = book_path
@@ -4686,8 +5491,13 @@ function ChatGPTViewer.buildTextSelectionPopup(text, opts)
         -- "Look up in X-Ray" one row away). Set for this one call: the
         -- wrapper clears it, and so does this row when no wrapper is installed.
         dui.dictionary._koassistant_skip_xray = true
-        dui.dictionary:onLookupWord(text)
+        -- (the bypass's answer stands beside the selection, which stays
+        -- marked until then; any other lookup clears the mark at once)
+        local taken = ChatGPTViewer.lookupFromWindow(dui.dictionary, selection, function()
+          dui.dictionary:onLookupWord(text)
+        end, ChatGPTViewer.windowAt(opts.window, nil, text))
         dui.dictionary._koassistant_skip_xray = nil
+        if not taken and clear_highlight then clear_highlight() end
       end,
     })
   end
@@ -4718,44 +5528,116 @@ function ChatGPTViewer.buildTextSelectionPopup(text, opts)
         local Dialogs = require("koassistant.ui.dialogs")
         local action = Actions.getById("xray_lookup")
         if action then
+          -- (the reader's settings as they are now, B820; the book is the
+          -- surface's own, handed over)
           Dialogs.executeDirectAction(ui, action, text,
-            opts.configuration or (plugin and plugin.configuration), plugin,
+            ChatGPTViewer.selectionRunConfig(plugin, opts.configuration), plugin,
             { document_path = book_path })
         end
       end,
     })
   end
 
-  -- Translate
-  if plugin and ui then
+  -- A run of one highlight action on the selected text: Translate, and the
+  -- quick actions the reader keeps on this menu (B824).
+  -- The selection stays marked in its window while the answer is on its way
+  -- and while a popup shows it beside it (B819): the run takes the mark off.
+  -- With no place known, or no run, it goes now.
+  local function runOnSelectedText(action, variant)
+    if not (action and selection) then
+      close_and_clear()
+    elseif dialog_ref.dialog then
+      UIManager:close(dialog_ref.dialog)
+    end
+    if not action then return end
+    local Dialogs = require("koassistant.ui.dialogs")
+    -- This selection came from an in-plugin viewer / dictionary popup, never the
+    -- open document. Mark it (on a private copy — never mutate the shared config)
+    -- so handlePredefinedPrompt won't pull the open book's surrounding context or
+    -- identity into the request (B3). The copy is of the reader's
+    -- settings as they are now, never of the window's own (B820).
+    local cfg = ChatGPTViewer.selectionRunConfig(plugin, opts.configuration)
+    cfg.features._non_document_selection = true
+    -- Nor is it the passage the window it was selected in is about (a
+    -- chat about a selection carries that passage on its config): the
+    -- translation of a piece of an answer was kept on that passage, by
+    -- Auto-save unasked, and its popup stood by the passage under the
+    -- window (B819)
+    cfg.features.selection_data = nil
+    -- The run is the window's book's, whatever book is open, or no book's
+    -- (B829): its per-book settings, its saved chat, its answer's window
+    ChatGPTViewer.applySelectionOwner(cfg, ChatGPTViewer.selectionOwner(document_path))
+    -- Where the selected text stands in its window: the popup's place
+    cfg.features._window_selection = selection
+    -- Force highlight context (like executeDictAction does for dictionary): a
+    -- selection run must not inherit a book/library/general context from the
+    -- originating chat, or it would resolve in the wrong branch and re-pull book
+    -- identity, sidestepping the guard above (B3).
+    cfg.features.is_book_context = nil
+    cfg.features.is_library_context = nil
+    cfg.features.is_general_context = nil
+    -- What kind of window the words were selected in (B824): on the saved
+    -- chat's record, and said to the model in one sentence for an action
+    -- that answers about the words (a translation and a dictionary-shaped
+    -- answer are about the words alone). The action takes of the window's
+    -- text what it takes of the text around a selection in the book (B846):
+    -- the note carries as much of it as the reader's setting for windows
+    -- says, a dictionary-style action gets the words' sentence in its own
+    -- place for context, a translation nothing. The dispatch asks for that
+    -- text where it needs the reader's yes and leaves it out where it may
+    -- not go (WindowChat.neededKinds, requestPrefix, the dispatch's gate).
+    local WindowChat = require("koassistant.ui.window_chat")
+    local wc = WindowChat.attachToRun(cfg, opts.window, text, action, book_path, run_ui)
+    -- A dictionary-type answer about window text never has a sentence of the
+    -- open book around it (as a lookup made in a window has none,
+    -- executeDictAction): the window's own sentence is put there at the
+    -- dispatch, and where the window has none for these words the window
+    -- that shows the answer has no context to switch on
+    if action.compact_view or action.dictionary_view then
+      cfg.features.dictionary_context = ""
+      if not WindowChat.hasDictionaryContext(wc, cfg.features.dictionary_context_chars) then
+        cfg.features._original_context = ""
+        cfg.features._no_context_available = true
+      end
+    end
+    -- (`variant`: a run option picked in the row's long-press menu, B345)
+    Dialogs.executeDirectAction(run_ui, action, text, cfg, plugin,
+      variant and { run_variant = variant } or nil)
+  end
+
+  -- "Chat/Action": the input window on the selection, as the X-Ray
+  -- chat's opens on an entry (the window's book, the X-Ray Chat action list,
+  -- a sentence that says where the words were selected, the window's text
+  -- along as the reader set it). The selection's mark goes now: the input
+  -- window covers it.
+  local function chatAboutSelection()
+    close_and_clear()
+    require("koassistant.ui.window_chat").start(text, {
+      ui = run_ui, plugin = plugin, configuration = opts.configuration,
+      document_path = document_path, window = opts.window,
+    })
+  end
+
+  -- The menu's action rows (B824): Translate and the reader's quick actions,
+  -- in the order of the menu's own list (Menus & Buttons, Selection Menu
+  -- Actions; Translate and the Minimal Popup's actions until the reader
+  -- changes it), each run on the selected text alone
+  for _idx, row in ipairs(ChatGPTViewer.selectionActionRows(plugin, run_ui, flat_buttons,
+      ChatGPTViewer.selectionOwner(document_path))) do
+    local action = row.action
     table.insert(flat_buttons, {
-      text = _("Translate"),
-      callback = function()
-        close_and_clear()
-        local Actions = require("koassistant.prompts.actions")
-        local Dialogs = require("koassistant.ui.dialogs")
-        local action = Actions.getById("translate")
-        if action then
-          -- This selection came from an in-plugin viewer / dictionary popup, never the
-          -- open document. Mark it (on a private copy — never mutate the shared config)
-          -- so handlePredefinedPrompt won't pull the open book's surrounding context or
-          -- identity into the translation (B3).
-          local base_cfg = opts.configuration or (plugin and plugin.configuration)
-          local cfg = {}
-          for k, v in pairs(base_cfg or {}) do cfg[k] = v end
-          cfg.features = {}
-          for k, v in pairs((base_cfg or {}).features or {}) do cfg.features[k] = v end
-          cfg.features._non_document_selection = true
-          -- Force highlight context (like executeDictAction does for dictionary): a
-          -- selection translate must not inherit a book/library/general context from the
-          -- originating chat, or it would resolve in the wrong branch and re-pull book
-          -- identity, sidestepping the guard above (B3).
-          cfg.features.is_book_context = nil
-          cfg.features.is_library_context = nil
-          cfg.features.is_general_context = nil
-          Dialogs.executeDirectAction(ui, action, text, cfg, plugin)
-        end
-      end,
+      text = row.text,
+      callback = row.chat and chatAboutSelection or function() runOnSelectedText(action) end,
+      -- A long-press: the menu every action button has (run it another way
+      -- once, take it off this menu, edit it), whose title says what the
+      -- action follows (B849, B858; the maintainer, 2026-12-08: "Should we
+      -- long press here too?"). The selection menu stays open under it.
+      hold_callback = (not row.chat and action and plugin and plugin.action_service) and function()
+        require("koassistant.ui.action_hold").show(plugin, action, {
+          surface = "selection",
+          run = function(variant) runOnSelectedText(action, variant) end,
+        })
+      end or nil,
     })
   end
 
@@ -4787,8 +5669,11 @@ function ChatGPTViewer.buildTextSelectionPopup(text, opts)
     })
   end
 
-  -- Arrange in 2-column grid
+  -- Arrange in 2-column grid, the two rows that change WHAT is selected first
+  -- and on a row of their own (as KOReader's own highlight menu starts with
+  -- Select)
   local buttons = {}
+  if select_row then buttons[1] = select_row end
   for i = 1, #flat_buttons, 2 do
     if flat_buttons[i + 1] then
       table.insert(buttons, { flat_buttons[i], flat_buttons[i + 1] })
@@ -5023,108 +5908,309 @@ function ChatGPTViewer:rebuildScrollWidget()
   end)
 end
 
-function ChatGPTViewer:saveToNote(force_picker)
-  -- Save AI response as a note on the highlighted text
-  if not self.selection_data then
-    UIManager:show(Notification:new{
-      text = _("No highlight selection data available"),
-      timeout = 2,
-    })
-    return
-  end
+-- What a window's note is, by the kind of answer the window shows: the setting
+-- that names its content, whether the highlight is the passage as KOReader's
+-- own Add note saves it (a looked-up word stays the word), the kind recorded.
+local NOTE_KINDS = {
+  dictionary = { setting = "dictionary_note_content", default = "response", extend = false },
+  translate = { setting = "translate_note_content", default = "response", extend = true },
+  chat = { setting = "note_content", default = "qa", extend = true },
+}
 
-  -- Get ReaderUI instance
-  local ReaderUI = require("apps/reader/readerui")
-  local reader_ui = ReaderUI.instance
-  if not reader_ui or not reader_ui.highlight then
-    UIManager:show(Notification:new{
-      text = _("No document open"),
-      timeout = 2,
-    })
-    return
-  end
-
-  local history = self._message_history or self.original_history
-  if not history then
-    UIManager:show(Notification:new{
-      text = _("No response to save"),
-      timeout = 2,
-    })
-    return
-  end
-
-  -- Get note content based on settings
+--- The kind of answer this window shows, for its note. THE one place that
+--- reads a window's flags for it: "dictionary" (the dictionary and compact
+--- windows), "translate" (the translate window), "chat".
+function ChatGPTViewer:noteKind()
   local features = self.configuration and self.configuration.features or {}
-  local content
-  if features.minimal_buttons then
-    -- Dictionary/compact view: use dictionary-specific setting
-    content = features.dictionary_note_content or "response"
-    if content == "global" then
-      content = features.note_content or "qa"
-    end
-  elseif self.translate_view then
-    content = features.translate_note_content or "response"
-    if content == "global" then
-      content = features.note_content or "qa"
-    end
-  else
+  if features.minimal_buttons then return "dictionary" end
+  if self.translate_view then return "translate" end
+  return "chat"
+end
+
+-- The reader this window's note goes to, and the chat it comes from; nil and
+-- the reason (a sentence for the reader) when a note cannot be saved from here
+local function noteSource(viewer)
+  if not viewer.selection_data then
+    return nil, nil, _("No highlight selection data available")
+  end
+  local reader_ui = require("apps/reader/readerui").instance
+  if not reader_ui or not reader_ui.highlight then
+    return nil, nil, _("No document open")
+  end
+  local history = viewer._message_history or viewer.original_history
+  if not history then
+    return nil, nil, _("No response to save")
+  end
+  return reader_ui, history
+end
+
+--- Whether this window's answer can be kept as a note (a selection in an open book)
+function ChatGPTViewer:canKeepNote()
+  return noteSource(self) ~= nil
+end
+
+-- What this window's note holds: the setting of its kind, Follow global
+-- setting resolved. "ask" = Ask every time.
+function ChatGPTViewer:_noteContent()
+  local features = self.configuration and self.configuration.features or {}
+  local spec = NOTE_KINDS[self:noteKind()]
+  local content = features[spec.setting] or spec.default
+  if content == "global" then
     content = features.note_content or "qa"
   end
-  local style = features.export_style or "markdown"
+  return content, spec
+end
 
-  -- For dictionary/compact view: DON'T extend to sentence (word-only highlight)
-  -- For translate/highlight: extend to sentence (existing behavior)
-  local extend_to_sentence = not features.minimal_buttons
+-- The note's text for a content choice ("" when there is no answer). A chat
+-- that is one answer with nothing the reader typed has no question to put
+-- beside it: what was asked is the action, so its Whole chat is one line that
+-- names the action and the answer under it. Last response only is the answer
+-- alone, always. A note's first line never opens with a bracket (plain_line):
+-- KOReader's note window draws one as a link with no address.
+-- @return string the text
+-- @return number|nil how many bytes of it stand before the answer, where the
+--   text is one answer under its line or alone (nil = questions and answers)
+function ChatGPTViewer:_noteText(history, selected_content)
+  local features = self.configuration and self.configuration.features or {}
+  local Export = require("koassistant.chat.export")
+  local books_info = features.is_library_context and features.books_info or nil
+  local data = Export.fromHistory(history, self.original_highlighted_text, features.book_metadata, books_info)
+  if selected_content == "qa" and Export.isSingleAnswer(data) then
+    return Export.singleAnswerNote(data, history.prompt_action)
+  end
+  return Export.format(data, selected_content, features.export_style or "markdown", { plain_line = true }),
+    selected_content == "response" and 0 or nil
+end
 
-  -- Helper to perform the save
-  local function doSave(selected_content)
-    local Export = require("koassistant.chat.export")
-    local book_metadata = features.book_metadata
-    local books_info = features.is_library_context and features.books_info or nil
-    local data = Export.fromHistory(history, self.original_highlighted_text, book_metadata, books_info)
-    local note_text = Export.format(data, selected_content, style)
+-- What the record keeps of a note this window writes, and how its highlight
+-- is made: the kind of answer, the action the chat was started with (its id
+-- where the request named one, a highlight action; its name as the reader saw
+-- it), where the answer starts in the saved text (after the action's line),
+-- what answered (the chat's model and provider: where an answer came from,
+-- for a reader who asks later), and the chat itself: the id it is saved
+-- under, when it is saved (the way back)
+--- Whether this window's answer is a translation no model wrote (B785:
+--- KOReader's translator). Nothing of its chat went to an AI provider.
+function ChatGPTViewer:isMachineTranslation()
+  return self.configuration ~= nil and self.configuration._machine_answer ~= nil
+end
 
-    if note_text == "" then
-      UIManager:show(Notification:new{
-        text = _("No response to save"),
-        timeout = 2,
-      })
+--- The same text translated again by the AI model: the one door from a machine
+--- translation to a model. A new run of Translate with the engine set for
+--- that run, so everything a run asks first is asked (a page's text is the
+--- text around what you tap: its question names the AI provider this time;
+--- the allowance given for the machine translation is not carried over).
+-- @return boolean whether a run was started
+function ChatGPTViewer:translateAgainWithAI()
+  local cfg = self.configuration
+  if not (cfg and cfg._rerun_action and self.original_highlighted_text) then return false end
+  local new_config = {}
+  for k, v in pairs(cfg) do
+    if type(k) ~= "string" or not k:match("^_rerun_") then
+      new_config[k] = v
+    end
+  end
+  new_config.features = {}
+  for k, v in pairs(cfg.features or {}) do
+    new_config.features[k] = v
+  end
+  new_config._machine_answer = nil
+  new_config.features._data_once = nil
+  local variant = {}
+  for k, v in pairs(cfg._rerun_run_variant or {}) do
+    variant[k] = v
+  end
+  variant.engine = "ai"
+  local ui, action, plugin, text = cfg._rerun_ui, cfg._rerun_action, cfg._rerun_plugin, self.original_highlighted_text
+  local function run()
+    require("koassistant.ui.dialogs").executeDirectAction(ui, action, text, new_config, plugin,
+      { run_variant = variant })
+  end
+  UIManager:close(self)
+  if new_config.features.is_full_page_translate and plugin and plugin._withPageAccess then
+    new_config.features._run_variant = variant
+    plugin:_withPageAccess(action, new_config.features, new_config.provider, run)
+  else
+    run()
+  end
+  return true
+end
+
+--- The row that starts it, for a menu that belongs to this answer (the
+--- minimal popup's mark): nil for a model's answer.
+-- @param before function|nil run first (the popup closes itself)
+function ChatGPTViewer:translateAgainRow(before)
+  if not self:isMachineTranslation() or not (self.configuration and self.configuration._rerun_action) then
+    return nil
+  end
+  return {
+    text = _("Translate again with AI"),
+    callback = function()
+      if before then before() end
+      self:translateAgainWithAI()
+    end,
+  }
+end
+
+function ChatGPTViewer:_noteOrigin(history, spec, lead)
+  local config = self.configuration or {}
+  local features = config.features or {}
+  return { extend = spec.extend, kind = self:noteKind(), action = features._note_action,
+    action_name = history.prompt_action, lead = lead,
+    model = history.getModel and history:getModel() or config.model,
+    provider = history.provider or config.provider,
+    chat = history.chat_id or history.conversation_id }
+end
+
+--- Keep this window's answer as the note of the selection's highlight, with
+--- no window and no notice of its own (the minimal popup's mark, the
+--- automatic save). Ask every time has no one to ask here: the kind's own
+--- default content.
+-- @param selected_content the note's content for this save (nil = the window's setting)
+-- @return table|nil what HighlightNote.save returned
+-- @return string|nil a sentence for the reader when nothing was saved
+function ChatGPTViewer:keepAsNote(selected_content)
+  local reader_ui, history, why = noteSource(self)
+  if not reader_ui then return nil, why end
+  local content, spec = self:_noteContent()
+  if not selected_content then
+    selected_content = content == "ask" and spec.default or content
+  end
+  local note_text, lead = self:_noteText(history, selected_content)
+  if note_text == "" then return nil, _("No response to save") end
+  local saved = require("koassistant.chat.highlight_note").save(reader_ui, self.selection_data, note_text,
+    self:_noteOrigin(history, spec, lead))
+  if not saved then return nil, _("Failed to create highlight") end
+  return saved
+end
+
+--- A part of this window's answer, as the reader selected it, kept as the
+--- note of the selection's highlight (B790). Recorded as an answer of this
+--- window's kind whose text is the part, so it is shown again and exported
+--- like any saved answer.
+-- @return boolean
+function ChatGPTViewer:keepPartAsNote(part)
+  local reader_ui, history, why = noteSource(self)
+  local function notify(text)
+    UIManager:show(Notification:new{ text = text, timeout = 2 })
+  end
+  if not reader_ui then
+    notify(why)
+    return false
+  end
+  if type(part) ~= "string" or not part:find("%S") then
+    notify(_("No response to save"))
+    return false
+  end
+  local _content, spec = self:_noteContent()
+  local HighlightNote = require("koassistant.chat.highlight_note")
+  local text = part:gsub("^%s+", ""):gsub("%s+$", "")
+  -- A part taken out of a drawn answer has the answer's lines as line breaks:
+  -- each a paragraph of the note, which is drawn as Markdown again (one line
+  -- break is a space there). A translation's note is plain text: as selected.
+  if self:noteKind() ~= "translate" then text = HighlightNote.linesAsParagraphs(text) end
+  local saved = HighlightNote.save(reader_ui, self.selection_data, text,
+    self:_noteOrigin(history, spec, 0))
+  if not saved then
+    notify(_("Failed to create highlight"))
+    return false
+  end
+  if saved.already then
+    notify(_("Already in this highlight's note"))
+  elseif saved.created then
+    notify(_("Saved as a note"))
+  else
+    notify(_("Added to the highlight's note"))
+  end
+  return true
+end
+
+--- Take a kept answer back out of its highlight (HighlightNote.remove). Says
+--- why when the note is no longer as it was left.
+-- @param saved what keepAsNote returned
+-- @return boolean the answer is no longer kept
+function ChatGPTViewer:dropNote(saved)
+  local reader_ui = require("apps/reader/readerui").instance
+  local removed, why = require("koassistant.chat.highlight_note").remove(reader_ui, saved)
+  if removed or why == "gone" then return true end
+  UIManager:show(Notification:new{
+    text = _("The note has changed since. Remove it from the highlight's own menu."),
+    timeout = 3,
+  })
+  return false
+end
+
+--- Save to Note and +Note: the answer becomes the note of the selection's
+--- highlight. A tap saves at once (keepAsNote); `pick` (a hold, or the content
+--- setting on Ask every time) asks first what the note holds this time, and
+--- offers KOReader's note editor before the save.
+-- @param opts for a caller that shows this window's answer itself (the minimal popup):
+--   popup = the answer is in the popup, this window is not on screen (no notice of a save, nothing to close),
+--   on_saved(saved), before_edit() = before KOReader's editor opens, extra = rows of the caller's own in the picker,
+--   anchor = where the picker opens (the popup's mark; this window's own button otherwise)
+function ChatGPTViewer:saveToNote(pick, opts)
+  opts = opts or {}
+  local reader_ui, history, why = noteSource(self)
+  local function notify(text)
+    UIManager:show(Notification:new{ text = text, timeout = 2 })
+  end
+  if not reader_ui then
+    notify(why)
+    return
+  end
+  local content, spec = self:_noteContent()
+
+  local function saveNow(selected_content)
+    local saved, why_not = self:keepAsNote(selected_content)
+    if not saved then
+      notify(why_not)
       return
     end
+    if not opts.popup then
+      -- The translate window is done once its translation is kept: the page shows again
+      if self.translate_view then
+        UIManager:close(self)
+      end
+      if saved.already then
+        notify(_("Already in this highlight's note"))
+      elseif saved.created then
+        notify(_("Saved as a note"))
+      else
+        notify(_("Added to the highlight's note"))
+      end
+    end
+    if opts.on_saved then opts.on_saved(saved) end
+  end
 
-    -- Close translate view before opening note editor (so note editor appears on top of book)
-    if self.translate_view then
+  -- KOReader's note editor first (the note is the reader's to change there;
+  -- what its Save writes is recorded as a save at once is, by the writer).
+  -- It opens over the page, so what shows the answer closes before it.
+  local function editFirst()
+    local note_text, lead = self:_noteText(history, content == "ask" and spec.default or content)
+    if note_text == "" then
+      notify(_("No response to save"))
+      return
+    end
+    if opts.before_edit then opts.before_edit() end
+    if self.translate_view and not opts.popup then
       UIManager:close(self)
     end
-
-    -- Restore selected_text to ReaderHighlight so saveHighlight() can create the highlight
-    reader_ui.highlight.selected_text = self.selection_data
-
-    -- For dictionary: bypass addNote() which forces sentence extension
-    -- Call saveHighlight(false) directly to preserve word-only highlight
-    if not extend_to_sentence then
-      local index = reader_ui.highlight:saveHighlight(false)  -- false = no sentence extension
-      if index then
-        reader_ui.highlight:clear()
-        reader_ui.highlight:editNote(index, true, note_text)
-      else
-        UIManager:show(Notification:new{
-          text = _("Failed to create highlight"),
-          timeout = 2,
-        })
-      end
-    else
-      -- Standard flow for translate/highlight views (extends to sentence)
-      reader_ui.highlight:addNote(note_text)
+    if not require("koassistant.chat.highlight_note").edit(reader_ui, self.selection_data, note_text,
+        self:_noteOrigin(history, spec, lead)) then
+      notify(_("Failed to create highlight"))
     end
   end
 
-  -- Long-press forces the picker even when a fixed note_content default is set
-  -- (parity with Copy's hold -- 2026-07 layout pass).
-  if force_picker or content == "ask" then
-    showContentPicker(_("Note Content"), self.translate_view, doSave, self:_anchorToButton("save_to_note"))
+  if pick or content == "ask" then
+    local rows = { { text = _("Edit before saving…"), callback = editFirst } }
+    for _idx, row in ipairs(opts.extra or {}) do rows[#rows + 1] = row end
+    local anchor = opts.anchor
+    if not anchor and not opts.popup then anchor = self:_anchorToButton("save_to_note") end
+    -- the row a plain tap saves, which is also what "Edit before saving…" opens
+    showContentPicker(_("Note Content"), self.translate_view, saveNow, anchor, rows,
+      content ~= "ask" and content or nil)
   else
-    doSave(content)
+    saveNow(content)
   end
 end
 
@@ -6157,10 +7243,79 @@ function ChatGPTViewer:persistFeatureSetting(feature_key, value)
 end
 
 -- Show viewer settings dialog (font size, text alignment)
+--- Whether this window is a chat with a Reply button (B806): the windows
+--- whose gear names the model the next reply goes to. A dictionary or
+--- translate window gets there through its way on to the chat; a translation
+--- no model wrote has no reply at all.
+function ChatGPTViewer:hasReplyModel()
+  if self.simple_view or self.minimal_buttons or self.translate_view then return false end
+  if not (self.onAskQuestion and self.configuration) then return false end
+  if not (self._plugin and self._plugin.settings) then return false end
+  return not self:isMachineTranslation()
+end
+
+--- The rows this chat's gear and its reply box start with (B806): the model
+--- the next reply goes to, and Quick Settings. The model's list has two tabs:
+--- For this chat (a pick is THIS chat's model, written on the chat's own
+--- config, never the shared one) and Global (the reader's model for good,
+--- which the chat then follows). A window with no reply gets Quick Settings
+--- alone.
+-- @param close function that closes the menu the rows are in
+-- @param after function run after a pick or when the panel closes (may be nil)
+function ChatGPTViewer:chatGearRows(close, after)
+  local plugin = self._plugin
+  if not (plugin and plugin.settings and plugin.onKOAssistantAISettings) then return {} end
+  local ModelSwitch = require("koassistant.ui.model_switch")
+  if not self:hasReplyModel() then
+    local rows = ModelSwitch.gearRows(plugin, { close = close, after = after })
+    return { rows[2] }
+  end
+  local viewer = self
+  return ModelSwitch.gearRows(plugin, {
+    close = close,
+    after = after,
+    chat = {
+      target = function()
+        return require("koassistant.ui.dialogs").replyTarget(viewer.configuration, plugin)
+      end,
+      -- Whether the chat has no model of its own: it was told to follow, or
+      -- nothing was picked for it (in its gear, with a long-press on Send or
+      -- on the action that started it) and its next reply goes to the
+      -- reader's model anyway. A chat started on a model of its own (an
+      -- action's, the Quick preset's) is on a model of its own.
+      follows = function()
+        local f = type(viewer.configuration) == "table" and viewer.configuration.features or {}
+        local sm = f._session_model
+        if type(sm) == "table" then return sm.follow == true end
+        if type(f._run_model) == "table" and f._run_model.provider then return false end
+        local provider, model = require("koassistant.ui.dialogs").replyTarget(viewer.configuration, plugin)
+        return provider == plugin:getCurrentProvider() and model == plugin:getCurrentModel()
+      end,
+      pick = function(provider, model)
+        local cfg = require("koassistant.ui.dialogs").privateChatConfig(viewer)
+        cfg.features = cfg.features or {}
+        cfg.features._session_model = { provider = provider, model = model }
+      end,
+      -- the reply's own rule reads this as "the reader's model as it is at
+      -- the send" (applyQuickReplyOverrides), so a chat started on another
+      -- model follows too
+      follow = function()
+        local cfg = require("koassistant.ui.dialogs").privateChatConfig(viewer)
+        cfg.features = cfg.features or {}
+        cfg.features._session_model = { follow = true }
+      end,
+    },
+  })
+end
+
 function ChatGPTViewer:showViewerSettings()
   local dialog  -- declared first so the button closures below capture this local
 
-  local buttons = {
+  -- What the next message goes to, and the way to the settings, first and
+  -- above a double line: the rows under it are how this window looks
+  local buttons = self:chatGearRows(function() UIManager:close(dialog) end)
+  if #buttons > 0 then table.insert(buttons, {}) end
+  local display_rows = {
     {
       {
         text = _("Font Size") .. ": " .. self.markdown_font_size,
@@ -6191,6 +7346,7 @@ function ChatGPTViewer:showViewerSettings()
       },
     },
   }
+  for _idx, row in ipairs(display_rows) do table.insert(buttons, row) end
 
   -- Window Size is the global setting (Display Settings), surfaced here as a
   -- shortcut because this is where you notice you want the room. It sits BELOW

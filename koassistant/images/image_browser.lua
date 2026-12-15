@@ -137,7 +137,9 @@ function ImageBrowser.holdText(entry)
     local shown = ImageGenerator.promptShown(entry.prompt,
         type(entry.provenance) == "string" and entry.provenance or nil)
     if type(entry.provider) ~= "string" then return shown end
-    local who = ImageGenerator.providerName(entry.provider)
+    -- a custom provider by the name recorded with the picture (B845)
+    local who = (type(entry.provider_name) == "string" and entry.provider_name ~= "") and entry.provider_name
+        or ImageGenerator.providerName(entry.provider)
     if type(entry.model) == "string" and entry.model ~= "" then who = who .. " / " .. entry.model end
     return T(_("Drawn by %1."), who) .. "\n" .. shown
 end
@@ -331,6 +333,9 @@ local function showSet(set, on_close)
                         -- cannot draw
                         require("koassistant.images.image_generator").providerFirst(plugin, function()
                             require("koassistant.images.image_options").show(plugin, {
+                                -- a book's picture is drawn again in the book's own style
+                                book = type(entry.book_file) == "string" and entry.book_file or nil,
+                                ui = readerFor(entry.book_file),
                                 actions = {
                                     { text = _("Regenerate"), callback = function() again(false) end },
                                     { text = _("Regenerate and replace"), callback = function() again(true) end },
@@ -382,6 +387,15 @@ local function showSet(set, on_close)
         })
     end
 
+    -- The ☰ menu, the same in both views: its rows hang from the icon, the
+    -- settings row last
+    local function showMenu(items)
+        require("koassistant.ui.icon_menu").show(view, {
+            { text = set.key == "all" and _("Delete all images…") or _("Delete these images…"),
+                callback = function() deleteAll(items) end },
+        }, pluginInstance())
+    end
+
     local function close()
         if view then UIManager:close(view) end
         view = nil
@@ -396,7 +410,7 @@ local function showSet(set, on_close)
             items = items,
             on_tap = onTap,
             on_hold = onHold,
-            on_menu = function() deleteAll(view.items) end,
+            on_menu = function() showMenu(view.items) end,
             on_close = function()
                 view = nil
                 if on_close then on_close() end
@@ -440,7 +454,7 @@ local function showSet(set, on_close)
         width = Screen:getWidth(),
         height = Screen:getHeight(),
         title_bar_left_icon = "appbar.menu",
-        onLeftButtonTap = function() deleteAll(list_items) end,
+        onLeftButtonTap = function() showMenu(list_items) end,
         onMenuSelect = function(_self_menu, item)
             if item and item.callback then item.callback() end
             return true

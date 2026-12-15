@@ -16,13 +16,17 @@ local DebugUtils = require("koassistant.core.debug_utils")
 local Export = {}
 
 --- Build minimal context line for Q+A mode
--- Format: [Action • model] - minimal since notes have implicit book context
+-- Format: [Action • model] - minimal since notes have implicit book context.
+-- `plain` = without the brackets, for a text KOReader may draw as Markdown (a
+-- highlight's note): its Markdown library reads "[words]" as a link with no
+-- address, and a note that STARTS with "[" is taken for Markdown whatever it
+-- holds (ReaderHighlight:showHighlightNoteOrDialog).
 -- @param data table export data
 -- @return string context line
-local function buildContextLine(data)
+local function buildContextLine(data, plain)
     local action = data.title or "Chat"
     local model = data.model or "Unknown"
-    return string.format("[%s • %s]", action, model)
+    return string.format(plain and "%s • %s" or "[%s • %s]", action, model)
 end
 
 --- Generate formatted text based on content and style settings
@@ -35,8 +39,9 @@ end
 --   - full: Book metadata + Highlighted text + Question + Response (no context messages)
 --   - everything: Book metadata + All context messages + All messages
 -- @param style string: "markdown" | "text"
+-- @param opts table|nil { plain_line = the first line of "qa" / "full_qa" without its brackets (a note) }
 -- @return string formatted export text
-function Export.format(data, content, style)
+function Export.format(data, content, style, opts)
     -- Response only - no styling needed, just raw text
     if content == "response" then
         return data.last_response or ""
@@ -47,7 +52,7 @@ function Export.format(data, content, style)
 
     -- Q+A and Full Q+A modes: Add minimal context line before messages
     if content == "qa" or content == "full_qa" then
-        local context_line = buildContextLine(data)
+        local context_line = buildContextLine(data, opts and opts.plain_line)
         if context_line then
             table.insert(result, context_line)
             table.insert(result, "")
@@ -195,6 +200,53 @@ function Export.format(data, content, style)
     return table.concat(result, "\n")
 end
 
+--- Whether a chat is one answer with nothing the reader typed: an action run
+--- on a selection, its prompt a context message. Such a chat has no question
+--- to put beside its answer: what was asked is the action (singleAnswerNote).
+--- Pure.
+-- @param data what fromHistory / fromSavedChat returned
+function Export.isSingleAnswer(data)
+    local shown = 0
+    local last
+    for _idx, msg in ipairs(data and data.messages or {}) do
+        if not msg.is_context then
+            shown = shown + 1
+            last = msg
+        end
+    end
+    return shown == 1 and last.role == "assistant"
+end
+
+--- A note's Whole chat for a chat that is one answer with nothing the reader
+--- typed (isSingleAnswer): one line that names the action, a blank line, the
+--- answer ("Explain:", then the answer as its own paragraph). No model name
+--- and no heading (a note is read beside its passage, and is the reader's to
+--- keep short). The answer alone for a chat that has no action. Pure.
+---
+--- The line is plain words and a colon, NEVER the export's "[Action]" form:
+--- KOReader's own note window takes a note whose first character is "[", "#"
+--- or "*" for Markdown (ReaderHighlight:showHighlightNoteOrDialog), and its
+--- Markdown library draws "[Explain]" as a link with no address, the brackets
+--- gone and the word run into the answer's first line. The blank line is for
+--- the same window: where the note is drawn as Markdown (the plugin names the
+--- format of a note that is its own, HighlightNote.wantsMarkdown), one line
+--- break is a space, and the line ran into the answer's first paragraph.
+-- @param data what fromHistory / fromSavedChat returned
+-- @param action_name the action's name as the reader sees it (nil = none)
+-- @return string the note's text
+-- @return number how many bytes of it stand before the answer (0 = none)
+function Export.singleAnswerNote(data, action_name)
+    local answer = data and data.last_response or ""
+    if answer == "" or type(action_name) ~= "string" or not action_name:find("%S") then
+        return answer, 0
+    end
+    local line = action_name:gsub("^%s+", ""):gsub("%s+$", "")
+    -- a name that ends a sentence itself ("Why?") takes no colon
+    if not line:find("[%?!:%.]$") then line = line .. ":" end
+    line = line .. "\n\n"
+    return line .. answer, #line
+end
+
 --- Build export data from a MessageHistory object (live chats)
 -- @param history MessageHistory instance
 -- @param highlighted_text string optional original highlighted text
@@ -323,10 +375,26 @@ function Export.getFilename(book_title, chat_title, chat_timestamp, extension, s
     return table.concat(parts, "_") .. "." .. extension
 end
 
+--- The name of a book's file for Anki: one file per book, written again at
+--- every export (no time in the name), so the reader imports the same file
+-- @param book_title string|nil
+-- @return string
+function Export.getAnkiFilename(book_title)
+    local safe = sanitizeForFilename(book_title, 60)
+    if safe == "" then safe = "Book" end
+    return safe .. "_Anki.txt"
+end
+
+--- The one file that holds every book's saved answers for Anki (B788). Its
+--- name cannot be a book's own file's (those end in the book's title).
+function Export.getAnkiAllFilename()
+    return "KOAssistant_All_Books_Anki.txt"
+end
+
 --- Get the export directory based on settings
 -- @param settings table Features settings table
 -- @param book_path string|nil Path to the current book (for "book_folder" option)
--- @param chat_type string|nil "book" | "general" | "library" (default: "book")
+-- @param chat_type string|nil "book" | "general" | "library" | "anki" (default: "book")
 -- @return string|nil Directory path, or nil if "ask" mode
 -- @return string|nil Error message if path is invalid
 -- @return boolean skip_book_title Whether to omit book title from filename (true when saving alongside book)
@@ -405,6 +473,7 @@ function Export.getDirectory(settings, book_path, chat_type)
         book = "book_chats",
         general = "general_chats",
         library = "library_chats",
+        anki = "anki",  -- a book's file for Anki (koassistant/chat/anki_export.lua)
     }
     target_dir = base_dir .. "/" .. (subfolder_map[chat_type] or "book_chats")
 

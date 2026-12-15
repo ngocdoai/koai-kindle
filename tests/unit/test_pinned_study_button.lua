@@ -20,8 +20,10 @@ local function setup(features, actions)
         settings={readSetting=function() return features end},
         action_service={getHighlightMenuActionObjects=function() return actions end},
         updateConfigFromSettings=function() calls.updated=true end,
-        executeQuickAction=function(_,action,text,context,selection,window)
-            calls.action=action.id; calls.text=text; calls.window=window
+        -- The highlight menu's slots all dispatch through runOnSelection
+        -- (upstream's shared capture path); the study slot follows it too
+        runOnSelection=function(_,action,hl,variant,features)
+            calls.action=action.id; calls.hl=hl; calls.variant=variant
         end,
     }, {__index=AskGPT})
     plugin:registerHighlightMenuActions()
@@ -44,13 +46,12 @@ T:test("full menu keeps one study button plus all fifteen ordinary slots", funct
     T:assertEqual(factories["90_15_koassistant_slot"]({}).text,"Action 15")
     T:assertEqual(#actions,16)
 end)
-T:test("tap captures selected passage before closing and dispatches the study action", function()
+T:test("tap dispatches the study action on the selection through runOnSelection", function()
     local factories=setup({}, {})
-    local reader={selected_text={text="Water cycle"},onClose=function(self) self.selected_text=nil; calls.closed=true end}
+    local reader={selected_text={text="Water cycle"}}
     factories["90_00_koassistant_slot"](reader).callback()
-    T:assertTrue(calls.closed and calls.updated)
     T:assertEqual(calls.action,"image_explain")
-    T:assertEqual(calls.text,"Water cycle")
-    T:assertEqual(calls.window.prev,"Context")
+    T:assertEqual(calls.hl,reader)
+    T:assertEqual(calls.variant,nil)
 end)
 return T:summary()

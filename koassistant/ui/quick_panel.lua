@@ -1,0 +1,333 @@
+--[[--
+A feature's settings as a quick panel (B807): the rows of a Settings screen
+that a reader changes while reading, in one popup, opened by a long-press on
+that feature's Quick Settings tile (Translate, Dictionary, Minimal Popup).
+
+WHICH rows is the schema's: a row with `quick = <n>` is in its screen's
+panel, in the panel's group n (the groups in their order, a double line
+between them, a group's rows in the screen's order). Everything else on the
+screen is one tap away (All Settings…). A panel stays short: what is changed
+often, never what is set once (the first panels showed every row of their
+screen; the maintainer, 2026-12-01: "too many options and they are a bit
+mixed").
+
+The rows ARE the Settings rows: each is built from the schema's own row
+(SettingsManager:createMenuItem), so its name, its value, its list and what a
+pick does are the screen's. Nothing about a setting is written twice.
+
+How a row looks, one setting to a row:
+- a row with `quick_choices = true` shows its choices side by side, the one in
+  use marked ("● AI model" "○ Google Translate"; an option's `short` label
+  where it has one): a tap picks;
+- a switch reads "Name: On" and a tap flips it;
+- a list reads "Name: value ▾" and opens in the quick list popup; a number
+  opens its spinner;
+- a held row shows the Settings row's own help.
+Then the caller's own rows (`group = n`: that group's last rows; without one:
+under a double line of their own, as a list of actions), and the foot: All
+Settings…, Close.
+
+@module koassistant.ui.quick_panel
+]]
+
+local UIManager = require("ui/uimanager")
+local _ = require("koassistant.core.gettext")
+local T = require("ffi/util").template
+
+local QuickPanel = {}
+
+--- The longest value a dial shows before it is cut (a dial has a row to itself)
+QuickPanel.VALUE_MAX = 30
+
+--- The most choices shown side by side; a row with more is a dial
+QuickPanel.CHOICES_MAX = 3
+
+--- A picker's items as the quick list popup shows them: a label for an item
+--- that only computes one. Pure.
+function QuickPanel.popupItems(items)
+    local out = {}
+    for _idx, it in ipairs(items or {}) do
+        local copy = {}
+        for k, v in pairs(it) do copy[k] = v end
+        if not copy.text and copy.text_func then copy.text = copy.text_func() end
+        out[#out + 1] = copy
+    end
+    return out
+end
+
+local function labelOf(menu_item)
+    if menu_item.text_func then return menu_item.text_func() or "" end
+    return menu_item.text or ""
+end
+
+-- A list's value: its checked item's words
+local function checkedText(items)
+    for _idx, it in ipairs(items or {}) do
+        if it.checked_func and it.checked_func() then
+            return it.text or (it.text_func and it.text_func()) or ""
+        end
+    end
+end
+
+-- A value on one line, cut on a whole character
+local function shown(text, max)
+    local flat = tostring(text or ""):gsub("%s+", " "):match("^%s*(.-)%s*$")
+    local head = require("koassistant.request.scope_resolver").utf8Head(flat, max)
+    if #head < #flat then head = head .. "…" end
+    return head
+end
+
+--- A dial's words, pure but for the row's own reads: "Name: On" for a switch,
+--- "Name: value ▾" for a list or a number, the row's own label for a row that
+--- runs something.
+-- @param item the schema's row
+-- @param menu_item that row as the Settings menu shows it (createMenuItem)
+function QuickPanel.dialText(item, menu_item)
+    local label = labelOf(menu_item)
+    if item.type == "toggle" then
+        return T(_("%1: %2"), label, menu_item.checked_func() and _("On") or _("Off"))
+    end
+    if item.type == "radio" and not item.text_func then
+        -- a radio row names itself alone: its value is the checked choice
+        local value = checkedText(menu_item.sub_item_table)
+        if value then return T(_("%1: %2"), label, shown(value, QuickPanel.VALUE_MAX)) .. " ▾" end
+        return label .. " ▾"
+    end
+    if item.type == "action" then return label end
+    -- a list, a number, a row that builds its list when asked: the label
+    -- already holds the value ("Name: value")
+    local name, value = label:match("^(.-): (.+)$")
+    if name and #value > QuickPanel.VALUE_MAX then
+        label = name .. ": " .. shown(value, QuickPanel.VALUE_MAX)
+    end
+    return label .. " ▾"
+end
+
+--- A row's choices for showing side by side, or nil for a row that is a
+--- dial: the schema's own options in their order, each with what the Settings
+--- row's own option does.
+-- @return table|nil { { text, checked, pick }, ... }
+function QuickPanel.choices(item, menu_item)
+    local options, subs = item.options, menu_item.sub_item_table
+    if not (item.quick_choices and type(options) == "table" and type(subs) == "table") then return nil end
+    if #options ~= #subs or #options < 2 or #options > QuickPanel.CHOICES_MAX then return nil end
+    local out = {}
+    for i, option in ipairs(options) do
+        local sub = subs[i]
+        if type(sub.callback) ~= "function" then return nil end
+        out[i] = {
+            text = option.short or option.label or option.text or sub.text or "",
+            checked = sub.checked_func ~= nil and sub.checked_func() == true,
+            pick = sub.callback,
+        }
+    end
+    return out
+end
+
+--- A screen's panel rows in their groups, without widgets: the rows the
+--- schema marks `quick = <n>`, the groups by their number, a group's rows in
+--- the screen's order.
+-- @return table|nil groups { { number = n, { item, menu_item }, ... }, ... }, the screen's own schema row
+function QuickPanel.groups(plugin, screen_id)
+    local SettingsSchema = require("koassistant.ui.settings_schema")
+    local SettingsManager = require("koassistant.ui.settings_manager")
+    local screen = SettingsSchema:getItemById(screen_id)
+    if not (screen and type(screen.items) == "table") then return nil end
+    local by_number, numbers = {}, {}
+    for _idx, item in ipairs(screen.items) do
+        local n = tonumber(item.quick)
+        if n then
+            local menu_item = SettingsManager:createMenuItem(plugin, item, SettingsSchema)
+            if menu_item then
+                if not by_number[n] then
+                    by_number[n] = { number = n }
+                    numbers[#numbers + 1] = n
+                end
+                table.insert(by_number[n], { item = item, menu_item = menu_item })
+            end
+        end
+    end
+    table.sort(numbers)
+    local groups = {}
+    for _idx, n in ipairs(numbers) do groups[#groups + 1] = by_number[n] end
+    return groups, screen
+end
+
+-- What a row's own code takes for the menu it stands in: it asks that menu to
+-- draw itself again after a change, which here is the panel
+local function standIn(redraw)
+    return setmetatable({ updateItems = function() redraw() end },
+        { __index = function() return function() end end })
+end
+
+--- Show a screen's panel.
+-- @param plugin the plugin's instance
+-- @param screen_id the Settings screen's id in the schema ("translate_settings")
+-- @param opts table|nil
+--   on_close()   the panel was closed (Close, a tap outside)
+--   rows(redraw, close)  the caller's own rows: a list of button rows, each
+--                { [group = n,] { text, callback, hold_callback, enabled }, ... }
+--                (a row closes nothing by itself). With `group` the row ends
+--                that group; without, the rows stand together under a double
+--                line of their own, above the foot.
+-- @return table|nil the dialog, shown
+function QuickPanel.show(plugin, screen_id, opts)
+    opts = opts or {}
+    local ButtonDialog = require("ui/widget/buttondialog")
+    local groups, screen = QuickPanel.groups(plugin, screen_id)
+    if not groups then return nil end
+    local dialog
+    local function close()
+        UIManager:close(dialog)
+    end
+    -- The panel drawn again with the values as they are now: once per panel
+    -- (a row's own code may ask for it and so may the tap that ran the row).
+    -- Whatever that code put over the panel (a notice, a spinner about to
+    -- close) stays on top of the new one.
+    local redrawn = false
+    local function redraw()
+        if redrawn then return end
+        redrawn = true
+        local Viewer = require("koassistant.ui.chatgptviewer")
+        local above = Viewer._windowsAbove and Viewer._windowsAbove(dialog) or {}
+        close()
+        QuickPanel.show(plugin, screen_id, opts)
+        if Viewer._settleBelow then Viewer._settleBelow(above) end
+    end
+    -- a held row says what its Settings row's help says
+    local function helpOf(menu_item)
+        if not menu_item.help_text then return nil end
+        return function()
+            UIManager:show(require("ui/widget/infomessage"):new{ text = menu_item.help_text })
+        end
+    end
+    local function choiceRow(entry, choices)
+        local row = {}
+        for i, choice in ipairs(choices) do
+            row[i] = {
+                text = (choice.checked and "\u{25CF} " or "\u{25CB} ") .. choice.text,
+                callback = function()
+                    if not choice.checked then choice.pick() end
+                    redraw()
+                end,
+                hold_callback = helpOf(entry.menu_item),
+            }
+        end
+        return row
+    end
+    local function dial(entry)
+        local item, menu_item = entry.item, entry.menu_item
+        return {
+            text = QuickPanel.dialText(item, menu_item),
+            enabled = not menu_item.enabled_func or menu_item.enabled_func() ~= false,
+            callback = function()
+                if item.type == "toggle" then
+                    menu_item.callback(nil)
+                    redraw()
+                elseif menu_item.sub_item_table or menu_item.sub_item_table_func then
+                    local items = menu_item.sub_item_table or menu_item.sub_item_table_func()
+                    -- a list of boxes to tick stays open until it is closed
+                    local ticks = false
+                    for _idx, it in ipairs(items or {}) do
+                        if it.checked_func and not it.radio then ticks = true end
+                    end
+                    -- the list is titled with the row's name, without its value
+                    local label = labelOf(menu_item)
+                    plugin:showQuickSettingsPopup(item.text or label:match("^(.-): ") or label,
+                        QuickPanel.popupItems(items), not ticks, redraw)
+                elseif menu_item.callback then
+                    -- a number's spinner, a row that runs something: the row's
+                    -- own code, which redraws "its menu" when it is done
+                    menu_item.callback(standIn(redraw))
+                    if item.type == "action" then redraw() end
+                end
+            end,
+            hold_callback = helpOf(menu_item),
+        }
+    end
+    -- the caller's rows, as button rows
+    local grouped, loose = {}, {}
+    for _idx, row in ipairs(opts.rows and opts.rows(redraw, close) or {}) do
+        local buttons = {}
+        for _j, b in ipairs(row) do
+            buttons[#buttons + 1] = { text = b.text, callback = b.callback, hold_callback = b.hold_callback, enabled = b.enabled }
+        end
+        if #buttons > 0 then
+            if row.group ~= nil then
+                grouped[row.group] = grouped[row.group] or {}
+                table.insert(grouped[row.group], buttons)
+            else
+                loose[#loose + 1] = buttons
+            end
+        end
+    end
+
+    local buttons = {}
+    for g, group in ipairs(groups) do
+        if g > 1 then buttons[#buttons + 1] = {} end
+        for _idx, entry in ipairs(group) do
+            local choices = QuickPanel.choices(entry.item, entry.menu_item)
+            buttons[#buttons + 1] = choices and choiceRow(entry, choices) or { dial(entry) }
+        end
+        for _idx, row in ipairs(grouped[group.number] or {}) do buttons[#buttons + 1] = row end
+        grouped[group.number] = nil
+    end
+    -- a row for a group the screen does not have stands with the loose ones
+    for _n, rows in pairs(grouped) do
+        for _idx, row in ipairs(rows) do loose[#loose + 1] = row end
+    end
+    if #loose > 0 then
+        if #buttons > 0 then buttons[#buttons + 1] = {} end
+        for _idx, row in ipairs(loose) do buttons[#buttons + 1] = row end
+    end
+    if #buttons > 0 then buttons[#buttons + 1] = {} end
+    buttons[#buttons + 1] = {
+        {
+            text = _("All Settings…"),
+            callback = function()
+                close()
+                plugin:onKOAssistantSettings(screen_id)
+            end,
+        },
+        {
+            text = _("Close"),
+            callback = function()
+                close()
+                if opts.on_close then opts.on_close() end
+            end,
+        },
+    }
+    dialog = ButtonDialog:new{
+        title = screen.text or labelOf({ text_func = screen.text_func and function() return screen.text_func(plugin) end }),
+        buttons = buttons,
+        tap_close_callback = opts.on_close,
+    }
+    UIManager:show(dialog)
+    return dialog
+end
+
+--- How a panel is used, in a few sentences (B808): the row "How to Use This
+--- Panel" of the gear menu of Quick Settings and of Quick Actions. Pure.
+-- @param which "settings" | "actions"
+function QuickPanel.helpText(which)
+    if which == "actions" then
+        return _("Tap an action to run it on the open book.")
+            .. "\n\n" .. _("Hold an action to run it once another way (another model, without reasoning, with or without web search), or to edit it, move it or take it off this panel.")
+            .. "\n\n" .. _("The gear chooses which actions and utilities are here, and their order.")
+    end
+    return _("Tap a tile to change it, or to open what it names.")
+        .. "\n\n" .. _("Hold a tile for more: its value for this book and for all books, the action a bypass runs, or the settings of that feature you change most (Translate, Dictionary, Minimal Popup).")
+        .. "\n\n" .. _("The gear puts the tiles in your order and hides the ones you do not use.")
+end
+
+--- The gear menu's row that shows it
+-- @param close function that closes the gear menu first
+-- @return table a ButtonDialog row
+function QuickPanel.helpRow(which, close)
+    return {{ text = _("How to Use This Panel"), callback = function()
+        if close then close() end
+        UIManager:show(require("ui/widget/infomessage"):new{ text = QuickPanel.helpText(which) })
+    end }}
+end
+
+return QuickPanel

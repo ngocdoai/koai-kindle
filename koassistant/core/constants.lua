@@ -240,6 +240,22 @@ Constants.DEFAULT_MINIMAL_POPUP_ACTIONS = {
     "translate", "quick_define", "quick_explain",
 }
 
+--- The Minimal Popup's view for a reader who never picked one: every answer of
+--- a listed action, a long one scrolling beside its selection. It was "short"
+--- (When it fits) until v0.26; migrations.lua moved the stored old default once.
+Constants.DEFAULT_MINIMAL_POPUP_MODE = "always"
+
+--- THE read of the Minimal Popup's view (features.minimal_popup_mode). PURE.
+--- Every place that asks whether the popup is on, or which view it has, asks
+--- here, so the default is written once.
+--- @param features table|nil
+--- @return string "off" | "short" (When it fits) | "always"
+function Constants.minimalPopupMode(features)
+    local mode = type(features) == "table" and features.minimal_popup_mode or nil
+    if mode == "off" or mode == "short" or mode == "always" then return mode end
+    return Constants.DEFAULT_MINIMAL_POPUP_MODE
+end
+
 --- Resolve the minimal-popup action registry into a lookup set. PURE.
 --- nil saved list = never customized → defaults (read-through, so new default
 --- registrations reach never-customized users automatically). A user-edited list
@@ -252,6 +268,101 @@ function Constants.resolveMinimalPopupActions(saved)
     local set = {}
     for _idx, id in ipairs(list) do set[id] = true end
     return set
+end
+
+--- The actions whose saved answers go into a book's file for Anki (Highlight
+--- Settings: Answers Exported for Anki; koassistant/chat/anki_export.lua): the
+--- short answers a card is made of. A long explanation or a whole chat kept as
+--- a note is no card unless the reader ticks its action.
+Constants.DEFAULT_ANKI_EXPORT_ACTIONS = {
+    "translate", "quick_define", "dictionary",
+}
+
+--- That list as a lookup set. PURE. nil = never customized, the defaults (read
+--- through, as the minimal popup's list is); an edited list is taken as it is,
+--- an empty one included.
+---@param saved table|nil features.anki_export_actions (array of action ids)
+---@return table set: { [action_id] = true }
+function Constants.resolveAnkiExportActions(saved)
+    local list = type(saved) == "table" and saved or Constants.DEFAULT_ANKI_EXPORT_ACTIONS
+    local set = {}
+    for _idx, id in ipairs(list) do set[id] = true end
+    return set
+end
+
+--- The actions whose answers are saved as a note automatically (Highlight
+--- Settings: Auto-save Answers as Notes) as a lookup set. PURE. None unless the
+--- reader ticked some: a note is never written on a book unasked.
+--- @param saved table|nil features.auto_note_actions (array of action ids)
+--- @return table set: { [action_id] = true }
+function Constants.resolveAutoNoteActions(saved)
+    local set = {}
+    for _idx, id in ipairs(type(saved) == "table" and saved or {}) do set[id] = true end
+    return set
+end
+
+--- The action rows of the menu a text selection gets inside a window, in
+--- their order (Menus & Buttons: Selection Menu Actions; B824). PURE.
+--- nil = never customized: the menu FOLLOWS the Minimal Popup's list, as it
+--- is at that moment (the quick answers are what a selection in a window is
+--- for), with Translate first and always there (a selection could always be
+--- translated; the popup's list says how a translation is SHOWN, not whether
+--- one is offered). The caller puts the followed actions in name order. An
+--- own list is taken as it is, in its order, an empty one included.
+--- @param saved table|nil features.selection_menu_actions (array of action ids)
+--- @param popup_saved table|nil features.minimal_popup_actions
+--- @return table list (array of action ids)
+--- @return boolean following (the list is the popup's, not the reader's own)
+--- The id of the row "Chat/Action" in that list (B824 step 3). No action:
+--- it opens the input window on the selection. Its tick is a switch of its
+--- own (features.selection_menu_chat, on unless false), so that ticking it
+--- never changes whether the list follows the Minimal Popup's; the list only
+--- says where the row stands (last, until the reader moves it).
+Constants.SELECTION_MENU_CHAT_ID = "chat_about"
+
+function Constants.resolveSelectionMenuList(saved, popup_saved)
+    local list, seen = {}, {}
+    if type(saved) == "table" then
+        for _idx, id in ipairs(saved) do
+            if type(id) == "string" and id ~= "" and not seen[id] then
+                seen[id] = true
+                list[#list + 1] = id
+            end
+        end
+        return list, false
+    end
+    list[1] = "translate"
+    local rest = {}
+    for id in pairs(Constants.resolveMinimalPopupActions(popup_saved)) do
+        if id ~= "translate" then rest[#rest + 1] = id end
+    end
+    table.sort(rest)
+    for _idx, id in ipairs(rest) do list[#list + 1] = id end
+    return list, true
+end
+
+--- A list in the reader's own order (B858): the ids of `order` that the list
+--- holds, in that order, then the list's others where they stood (an action
+--- the Minimal Popup's list gained later). PURE. The selection menu's list
+--- keeps FOLLOWING the Minimal Popup's while only its order is the reader's:
+--- what is in the menu is one thing, where it stands another.
+--- @param list table array of ids
+--- @param order table|nil features.selection_menu_order
+--- @return table
+function Constants.orderedBy(list, order)
+    if type(order) ~= "table" or #order == 0 then return list end
+    local member, placed, out = {}, {}, {}
+    for _idx, id in ipairs(list) do member[id] = true end
+    for _idx, id in ipairs(order) do
+        if member[id] and not placed[id] then
+            placed[id] = true
+            out[#out + 1] = id
+        end
+    end
+    for _idx, id in ipairs(list) do
+        if not placed[id] then out[#out + 1] = id end
+    end
+    return out
 end
 
 --- Get display text for a Quick Settings item
@@ -304,24 +415,157 @@ function Constants.getEmojiText(emoji, text, enable_emoji)
 end
 
 -- The "(KOA)" mark on KOAssistant's buttons where they sit beside KOReader's
--- own (B348): one checkbox per surface under its Menus & Buttons header,
--- ticked by default (read `~= false`)
+-- own (B348, B875): one choice of three per surface under its Menus & Buttons
+-- header. The stored values are the two of the switch it was (true = every
+-- button; false = never) and one more, KOA_SAME_NAME: only a button that could
+-- be taken for KOReader's own. Unset = KOA_MARK_DEFAULT. Read through koaMode
+-- alone.
 Constants.KOA_SUFFIX_KEYS = {
     highlight = "show_koa_suffix_in_highlight",
     dictionary = "show_koa_suffix_in_dictionary",
     file_browser = "show_koa_suffix_in_file_browser",
 }
+Constants.KOA_SAME_NAME = "same_name"
+-- The mark as shipped, in all three menus (the maintainer, 2026-12-09): only
+-- where a button could be taken for KOReader's own. It was every button until
+-- v0.26; migrations.lua moved a stored "every button" once. The schema's
+-- three rows and koaMode both read this.
+Constants.KOA_MARK_DEFAULT = Constants.KOA_SAME_NAME
+
+-- The names of KOReader's own buttons in the three menus the plugin's buttons
+-- stand in (its highlight menu, its lookup window, the file browser's
+-- long-press menu), as KOReader's source spells them: a plain string, or
+-- { context, name } where KOReader names one with a context. What the reader
+-- sees is KOReader's own translation of each (koreaderButtonNames).
+-- tests/unit/test_constants.lua finds every one in the installed app's source.
+Constants.KOREADER_BUTTON_NAMES = {
+    -- the highlight menu
+    "Select", "Extend", "Highlight", { "Text", "Copy" }, "Add note", "Wikipedia",
+    "Dictionary", "Translate", "Search", "View HTML", "Follow Link", "Hyphenate",
+    -- the lookup window (dictionary and Wikipedia)
+    "Unhighlight", { "Wikipedia", "Full article" }, "Text selection", "Save as EPUB", "Close",
+    -- the file browser's long-press menu
+    { "File", "Paste" }, { "File", "Copy" }, "Rename", "Delete", "Cut", "Open with…",
+    "Reset", "Show folder", "Book information", "Book cover", "Book description",
+}
+
+-- A name as it is compared: no blanks around it, runs of blanks as one,
+-- ASCII capitals as small letters
+local function foldName(text)
+    if type(text) ~= "string" then return "" end
+    return (text:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")):lower()
+end
+
+-- KOReader's own translation of one of its names (the name itself where
+-- KOReader's gettext is not there or has none)
+local function koreaderLabel(name, context)
+    local ok, gettext = pcall(require, "gettext")
+    if not ok or gettext == nil then return name end
+    local text
+    if context then
+        local got, value = pcall(function() return gettext.pgettext(context, name) end)
+        text = got and value or nil
+    else
+        local got, value = pcall(gettext, name)
+        text = got and value or nil
+    end
+    return type(text) == "string" and text ~= "" and text or name
+end
+
+--- The set of KOReader's button names as its interface shows them, folded.
+--- Pure with `translate` (name, context → label); without one, KOReader's own
+--- gettext.
+function Constants.koreaderButtonNames(translate)
+    translate = translate or koreaderLabel
+    local set = {}
+    for _idx, entry in ipairs(Constants.KOREADER_BUTTON_NAMES) do
+        local name, context = entry, nil
+        if type(entry) == "table" then context, name = entry[1], entry[2] end
+        local key = foldName(translate(name, context))
+        if key ~= "" then set[key] = true end
+    end
+    return set
+end
+
+local koreader_names  -- built at the first ask: KOReader's language holds for a run of the app
+
+--- Whether KOReader has a button of this name, as the reader sees both (a
+--- KOReader in another language than the plugin's label shares no name with it)
+--- @param text string a button's plain name
+--- @param names table|nil a set from koreaderButtonNames (default: KOReader's own)
+function Constants.isKoreaderButtonName(text, names)
+    if not names then
+        koreader_names = koreader_names or Constants.koreaderButtonNames()
+        names = koreader_names
+    end
+    local key = foldName(text)
+    return key ~= "" and names[key] == true
+end
+
+-- What each stored value of the three keys means
+local KOA_MODE_OF = { [true] = "all", [false] = "none", [Constants.KOA_SAME_NAME] = "same_name" }
+
+--- The reader's choice for the mark on one surface: "all" (every KOAssistant
+--- button), "same_name" (only a button that could be taken for KOReader's
+--- own) or "none". Unset, or a value this version does not know, is the
+--- shipped choice (KOA_MARK_DEFAULT). A surface with no setting of its own
+--- is "all".
+--- @param surface string|nil "highlight" | "dictionary" | "file_browser"
+--- @param features table|nil the saved features
+function Constants.koaMode(surface, features)
+    local key = Constants.KOA_SUFFIX_KEYS[surface]
+    if not key then return "all" end
+    local value = features and features[key]
+    return KOA_MODE_OF[value] or KOA_MODE_OF[Constants.KOA_MARK_DEFAULT]
+end
+
+-- Highlight Settings → Surrounding Context as shipped (B876; the maintainer,
+-- 2026-12-08): the sentence a selection stands in goes along with a question
+-- or an action about it, as it does for a dictionary lookup and for words
+-- selected in a window. It was "none" until v0.26. The schema's default and
+-- the one resolver (BookSettings.resolveHighlightContext) both read this.
+Constants.DEFAULT_HIGHLIGHT_CONTEXT_MODE = "sentence"
+
+--- The names of what a copy, a note or a saved file holds, one copy for every
+--- list that offers them (the settings' pickers, the long-press lists, the
+--- chat history's export). "qa" is the whole chat as it is shown: every
+--- message the reader typed and every answer, not one question and one
+--- answer (it read "Question + Response" until v0.26). The dictionary and
+--- translate windows name the last answer their own way (`kind`).
+function Constants.contentLabel(value, kind)
+    if value == "full" then return _("Whole chat + metadata") end
+    if value == "qa" then return _("Whole chat") end
+    if value == "response" then
+        if kind == "translate" then return _("Translation only") end
+        if kind == "dictionary" then return _("Definition only (Recommended)") end
+        return _("Last response only")
+    end
+    if value == "everything" then return _("Everything (debug)") end
+    return value
+end
 
 --- A KOAssistant button's label on a surface it shares with KOReader's own
---- buttons: " (KOA)" appended unless the reader unticked it for that surface.
---- @param text string the label
---- @param surface string "highlight" | "dictionary" | "file_browser"
+--- buttons: " (KOA)" appended by the reader's choice for that surface
+--- (koaMode). Under "same_name" the mark stays only where the button could be
+--- taken for KOReader's own: its plain name is one KOReader's buttons have too
+--- (Translate, Dictionary), or the action says so itself (`keeps_koa_mark`:
+--- the Chat button, which stands in KOReader's own lookup windows, and About
+--- in the file browser, a name that alone could be KOReader's).
+--- @param text string the label as shown (an action's may carry indicators)
+--- @param surface string|nil "highlight" | "dictionary" | "file_browser"
 --- @param features table|nil the saved features
+--- @param action table|nil the action the button runs: its plain name is
+---   `action.text` (nil = `text` is the name)
 --- @return string
-function Constants.koaLabel(text, surface, features)
-    local key = Constants.KOA_SUFFIX_KEYS[surface]
-    if key and features and features[key] == false then
-        return text
+function Constants.koaLabel(text, surface, features, action)
+    local mode = Constants.koaMode(surface, features)
+    if mode == "none" then return text end
+    if mode == "same_name" then
+        local own = type(action) == "table" and action or nil
+        if not (own and own.keeps_koa_mark)
+                and not Constants.isKoreaderButtonName(own and own.text or text) then
+            return text
+        end
     end
     return text .. " (KOA)"
 end

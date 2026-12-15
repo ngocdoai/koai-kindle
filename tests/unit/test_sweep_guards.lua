@@ -166,7 +166,7 @@ TestRunner:test("an artifact chat's run option survives the question's re-entry"
     local bake = body:find("buildUnifiedRequestConfig(configuration, domain_context, nil, plugin)", 1, true)
     TestRunner:assertTrue(take ~= nil and bake ~= nil and take < bake, "taken before the bake consumes it")
     local n = select(2, body:gsub("configuration%.features%._run_variant = run_variant\n%s*launchArtifactChat%(", ""))
-    TestRunner:assertEqual(n, 2, "put back before both re-entries (the notebook's and the stamps' question)")
+    TestRunner:assertEqual(n, 3, "put back before every re-entry (the notebook's question, the stamps', the close before the send)")
 end)
 
 print("")
@@ -207,17 +207,39 @@ TestRunner:test("the first key switches the provider only for a reader who has n
     TestRunner:assertFalse(switches("ollama", "gemini", true, false), "an Ollama user the same")
     TestRunner:assertFalse(switches("anthropic", "anthropic", true, false), "re-saving the current provider's own key")
     TestRunner:assertFalse(switches("anthropic", "gemini", false, true), "another key exists already")
+    TestRunner:assertFalse(switches("anthropic", "replicate", false, false), "a key that only draws pictures never switches")
     local body = fnBody(main, "showApiKeyDialog")
     TestRunner:assertTrue(body:find("firstKeySwitches(current, provider,\n                self_ref:isProviderConfigured(current), hasAnyApiKeys(f.api_keys, provider))", 1, true) ~= nil, "the Save asks the rule")
     TestRunner:assertTrue(body:find("f.model = self_ref:getEffectiveDefaultModel(provider)", 1, true) ~= nil, "the switch picks the new provider's default model")
     TestRunner:assertTrue(body:find("f.model = nil", 1, true) == nil)
 end)
 
+TestRunner:test("a key that only draws pictures is listed with the keys but is no chat provider in use", function()
+    local any = main:match("(local function hasAnyApiKeys%(gui_keys, exclude_provider%)\n.-\nend\n)")
+    TestRunner:assertTrue(any ~= nil, "hasAnyApiKeys")
+    local helpers = "local ModelLists = require('koassistant.request.model_lists')\n"
+        .. "local function guiKeyCount(v) return type(v) == 'string' and v ~= '' and 1 or 0 end\n"
+        .. "local function hasFileApiKey() return false end\n"
+    local hasAny = assert(load(helpers .. any .. "\nreturn hasAnyApiKeys", "hasAnyApiKeys"))()
+    TestRunner:assertFalse(hasAny({ replicate = "r8_real" }, "gemini"), "a Replicate token is not another chat key")
+    TestRunner:assertTrue(hasAny({ anthropic = "sk-real" }, "gemini"))
+    local menu = fnBody(main, "buildApiKeysMenu")
+    TestRunner:assertTrue(menu:find("for _i, provider in ipairs(ModelLists.getImageOnlyProviders()) do", 1, true) ~= nil,
+        "the API keys menu lists the image-only keys")
+    TestRunner:assertTrue(menu:find('status = " " .. _("(images only)") .. status,', 1, true) ~= nil, "and says what they are for")
+end)
+
 TestRunner:test("an X-Ray lookup from a card or the bypass is about the open book", function()
     local body = fnBody(main, "_openXrayEntityDirect")
     TestRunner:assertTrue(body:find("document_path = (opts and opts.document_path)\n      or (self.ui and self.ui.document and self.ui.document.file),", 1, true) ~= nil, "the card's opener")
     local bypass = fnBody(main, "syncDictionaryBypass")
-    TestRunner:assertTrue(bypass:find("document_path = lookup_book_override\n            or (self_ref.ui.document and self_ref.ui.document.file),", 1, true) ~= nil, "the bypass's local branch")
+    -- (the window's own book where the word stood in a window, else the open
+    -- one: AskGPT:_lookupOwner, B829; tests/unit/test_dictionary_row.lua runs it)
+    TestRunner:assertTrue(bypass:find("local lookup_owner, owner_file = self_ref:_lookupOwner(dict_self._koassistant_lookup_book)", 1, true) ~= nil)
+    TestRunner:assertTrue(bypass:find("document_path = owner_file,", 1, true) ~= nil, "the bypass's local branch")
+    local owner = fnBody(main, "_lookupOwner")
+    TestRunner:assertTrue(owner:find("file = self.ui and self.ui.document and self.ui.document.file or nil", 1, true) ~= nil,
+        "nobody says otherwise: the open book")
 end)
 
 TestRunner:test("no surface reads the provider as features.provider or anthropic (the main provider is one read)", function()
@@ -320,12 +342,17 @@ TestRunner:test("a chat about an X-Ray entry is tagged whichever way it starts: 
     -- dialog's actions run through handlePredefinedPrompt, which makes its own
     -- history, and a chat started that way was missing from the row
     local dialogs = read("koassistant/ui/dialogs.lua")
-    TestRunner:assertTrue(dialogs:find('history.launched_from = is_xray_chat and "xray_chat" or nil', 1, true) ~= nil,
+    -- (the tag's words are WindowChat.launchedFrom's: "xray_chat" for an
+    -- entry's chat, the window's kind for text selected in another window, B824)
+    local WindowChat = require("koassistant.ui.window_chat")
+    TestRunner:assertEqual(WindowChat.launchedFrom(nil), "xray_chat", "an entry's chat names no window: the X-Ray's tag")
+    TestRunner:assertEqual(WindowChat.launchedFrom({ kind = "xray" }), "xray_chat", "words selected on an entry's page too")
+    TestRunner:assertTrue(dialogs:find('history.launched_from = is_xray_chat\n                        and require("koassistant.ui.window_chat").launchedFrom(configuration.features._window_chat) or nil', 1, true) ~= nil,
         "the Send path tags the chat")
     local a = dialogs:find("local xray_prefix = config.features and config.features._xray_context_prefix", 1, true)
     TestRunner:assertTrue(a ~= nil, "the action path reads the entry's framing")
-    local near = dialogs:sub(a, a + 700)
-    TestRunner:assertTrue(near:find('if xray_prefix then history.launched_from = "xray_chat" end', 1, true) ~= nil,
+    local near = dialogs:sub(a, a + 1100)
+    TestRunner:assertTrue(near:find('if xray_prefix or window_chat then\n        history.launched_from = require("koassistant.ui.window_chat").launchedFrom(window_chat)', 1, true) ~= nil,
         "and tags its history when the framing is there")
     -- the framing is set for a chat about an entry and for nothing else
     local browser = read("koassistant/xray/xray_browser.lua")

@@ -284,5 +284,366 @@ TestRunner:test("an X-Ray entry's chat or wiki reads the entry's book's settings
     TestRunner:assertEqual(features._xray_entry_book, nil, "an entry that scrubs drops the key")
 end)
 
+-- ── Text selected in a window of one book, beside another open book ─────────
+-- The selection menu's runs (Translate, the quick actions) named no book, so
+-- the request took the open book's settings and saved its chat there; with no
+-- book open the chat was saved nowhere (B829). The run's configuration now
+-- names the window's book, or says "no book" for a general chat's window.
+TestRunner:test("a run from a window's selection menu reads and saves for the window's book, not the open one (B829)", function()
+    local BookSettings = require("koassistant.books.book_settings")
+    local ui = { document = { file = OPEN_BOOK } }
+    -- THE read of the run's book
+    TestRunner:assertEqual(BookSettings.highlightRunBook({ _xray_entry_book = OTHER_BOOK }, ui), OTHER_BOOK)
+    TestRunner:assertEqual(BookSettings.highlightRunBook({ _xray_entry_book = OTHER_BOOK }, nil), OTHER_BOOK, "with no book open")
+    TestRunner:assertEqual(BookSettings.highlightRunBook({ _xray_entry_book = false }, ui), nil,
+        "a general chat's window: no book, whatever is open")
+    TestRunner:assertEqual(BookSettings.highlightRunBook({}, ui), OPEN_BOOK, "a highlight is the open book's")
+    TestRunner:assertEqual(BookSettings.highlightRunBook(nil, nil), nil)
+
+    -- the request's per-book settings
+    local dialogs = read("koassistant/ui/dialogs.lua")
+    local a = dialogs:find("\n    local per_book_file\n", 1, true)
+    local b = a and dialogs:find("\n    local per_book_ds = nil", a, true)
+    local perBookFile = assert(loadChunk("return function(context, ui, config)\n" .. dialogs:sub(a, b)
+        .. "\nreturn per_book_file\nend", "per_book_file"))()
+    TestRunner:assertEqual(perBookFile("highlight", ui, { features = { _xray_entry_book = OTHER_BOOK } }), OTHER_BOOK,
+        "the window's book's domain, languages and Background")
+    TestRunner:assertEqual(perBookFile("highlight", ui, { features = { _xray_entry_book = false } }), nil,
+        "none of the open book's for a general chat's window")
+
+    -- the run's book and its chat's store (executeDirectAction's own block)
+    local c = assert(dialogs:find("    local forced_path = opts and opts.document_path\n", 1, true))
+    local d = assert(dialogs:find("forced_path = target end\n    end\n", c, true))
+    local owner = assert(loadChunk("return function(opts, ui, configuration)\n"
+        .. dialogs:sub(c, d + #"forced_path = target end\n    end\n" - 1)
+        .. "\nreturn forced_path, no_book_store\nend", "forced_path"))()
+    local forced, store = owner(nil, ui, { features = { _xray_entry_book = OTHER_BOOK } })
+    TestRunner:assertEqual(forced, OTHER_BOOK, "the chat is saved under the window's book")
+    TestRunner:assertEqual(store, nil)
+    forced, store = owner(nil, ui, { document_path = "__GENERAL_CHATS__", features = { _xray_entry_book = false } })
+    TestRunner:assertEqual(forced, nil, "no book")
+    TestRunner:assertEqual(store, "__GENERAL_CHATS__", "the general chats")
+    forced, store = owner(nil, ui, { document_path = "__LIBRARY_CHATS__", features = { _xray_entry_book = false } })
+    TestRunner:assertEqual(store, "__LIBRARY_CHATS__")
+    forced, store = owner(nil, ui, { features = { _xray_entry_book = false,
+        is_book_context = true, book_metadata = { file = OTHER_BOOK } } })
+    TestRunner:assertEqual(forced, nil, "no book stays no book")
+    TestRunner:assertEqual(store, "__GENERAL_CHATS__")
+    forced, store = owner({ document_path = "/books/third.epub" }, ui, { features = { _xray_entry_book = OTHER_BOOK } })
+    TestRunner:assertEqual(forced, "/books/third.epub", "a caller's explicit book still wins")
+    forced, store = owner(nil, ui, { features = {} })
+    TestRunner:assertEqual(forced, nil, "nothing named: the open book, as before")
+    TestRunner:assertEqual(store, nil)
+    -- the open document's identity is not read for a run of no book's, and
+    -- the answer's window and saved chat are that store's
+    TestRunner:assertTrue(dialogs:find("if not no_book_store and ui and ui.document and (not forced_path or ui.document.file == forced_path) then",
+        1, true) ~= nil)
+    -- (with what was on screen when it was started, where that is not its own book)
+    TestRunner:assertTrue(dialogs:find("document_path or no_book_store, plugin, book_metadata,\n"
+        .. '                require("koassistant.ui.window_chat").launchContext(document_path), ui)', 1, true) ~= nil)
+
+    -- who translates and the Quick default ask the same book
+    local _n, reads = dialogs:gsub("%.highlightRunBook%(", "")
+    TestRunner:assertEqual(reads, 7, "the per-book settings, the request config's own block (Background, answer language, effort dials), who translates (twice: the dispatch and the direct run), the Quick default, the book a window's text is judged for (twice: the note, and the dictionary's context cut from a window's text, B846)")
+    -- the request config's block: a request that names its book, or none, never takes the open one
+    local e = assert(dialogs:find("    local lang_file = features.book_metadata and features.book_metadata.file\n", 1, true))
+    local f = assert(dialogs:find("\n    if lang_file then\n", e, true))
+    local langFile = assert(loadChunk("return function(features, plugin)\n" .. dialogs:sub(e, f)
+        .. "\nreturn lang_file\nend", "lang_file"))()
+    local plugin = { ui = ui }
+    TestRunner:assertEqual(langFile({ _xray_entry_book = OTHER_BOOK }, plugin), OTHER_BOOK,
+        "the window's book's Background and answer language (an X-Ray entry's chat had the open book's)")
+    TestRunner:assertEqual(langFile({ _xray_entry_book = false }, plugin), nil, "none for a general chat's window")
+    TestRunner:assertEqual(langFile({}, plugin), OPEN_BOOK, "a highlight in the open book: the open book's, as before")
+    TestRunner:assertEqual(langFile({ is_book_context = true, book_metadata = { file = OTHER_BOOK } }, plugin), OTHER_BOOK,
+        "a book request: its named book, as before")
+    TestRunner:assertEqual(langFile({ is_general_context = true }, plugin), nil, "a general request: none, as before")
+
+    -- a word looked up from a window of another book: the dictionary popup's
+    -- buttons and the bypass name that book on the run's own copy
+    -- (through the one writer, which also knows a general chat's window; the
+    -- owner is the lookup's mark or the nearest window under it that names
+    -- one: tests/unit/test_dictionary_row.lua runs the bypass's half)
+    local main = read("main.lua")
+    TestRunner:assertTrue(main:find("applySelectionOwner(dict_config, owner)\n", 1, true) ~= nil)
+    TestRunner:assertTrue(main:find("applySelectionOwner(dict_config, lookup_owner)\n", 1, true) ~= nil)
+    TestRunner:assertTrue(main:find("local owner, owner_file = self:_lookupOwner(lookup_book, dict_popup)\n", 1, true) ~= nil,
+        "the dictionary popup's buttons ask whose the popup is")
+    -- and KOReader's dictionary window hands its menu the book the lookup
+    -- came from, else the owner of the window it was opened from
+    TestRunner:assertTrue(main:find("local doc_path = dql_self._koassistant_lookup_book\n"
+        .. "          or ChatGPTViewer.ownerUnder(dql_self) or open_path\n", 1, true) ~= nil)
+    -- KOReader's text viewer and its footnote popup ask the same
+    TestRunner:assertTrue(main:find("local doc_path = ChatGPTViewer.ownerUnder(self) or open_path\n", 1, true) ~= nil)
+    TestRunner:assertTrue(main:find("local doc_path = ChatGPTViewer.ownerUnder(popup) or open_path\n", 1, true) ~= nil)
+end)
+
+-- ── Words of another book's window, or of a general chat's, beside an open book ──
+-- A quick action on words selected in a chat about ANOTHER book, run with the
+-- reader on screen, was read from the open book: the extractor adds the
+-- reading position of the document it is given to every request, and the
+-- protection line told the model "the reader is at N% of this book" with the
+-- open book's place; a general chat's window got that line too (B874, found
+-- 2026-12-08 in the requests of the real-app run). And an action named no
+-- book where a typed question from the same window did (B861).
+TestRunner:test("a run on words of another book's window, or of no book's, takes nothing of the open book: its place, its name (B874, B861)", function()
+    local dialogs = read("koassistant/ui/dialogs.lua")
+    local ui = { document = { file = OPEN_BOOK } }
+
+    -- 1. what the request is read from: the run's own book's files, never the
+    -- open document (the dispatch's own lines)
+    local a = assert(dialogs:find("    local cfg_metadata = config.features and config.features.book_metadata\n", 1, true))
+    local b = assert(dialogs:find("        is_file_browser_target = true\n    end\n", a, true))
+    local target = assert(loadChunk("return function(context, ui, config, per_book_file)\n"
+        .. dialogs:sub(a, b + #"        is_file_browser_target = true\n    end\n" - 1)
+        .. "\nreturn fb_document_path, is_file_browser_target and true or false\nend", "target"))()
+    local file, elsewhere = target("highlight", ui, { features = {} }, OPEN_BOOK)
+    TestRunner:assertEqual(elsewhere, false, "a passage of the open book: the live document, as before")
+    file, elsewhere = target("highlight", ui, { features = { _xray_entry_book = OPEN_BOOK } }, OPEN_BOOK)
+    TestRunner:assertEqual(elsewhere, false, "a window of the open book: the live document")
+    file, elsewhere = target("highlight", ui, { features = { _xray_entry_book = OTHER_BOOK } }, OTHER_BOOK)
+    TestRunner:assertEqual(file, OTHER_BOOK, "another book's window: that book's own files")
+    TestRunner:assertEqual(elsewhere, true, "and nothing of the open document")
+    file, elsewhere = target("highlight", ui, { features = { _xray_entry_book = false } }, nil)
+    TestRunner:assertEqual(file, nil, "a general chat's window: no book is read")
+    TestRunner:assertEqual(elsewhere, true, "the open document least of all")
+    file, elsewhere = target("highlight", nil, { features = { _xray_entry_book = OTHER_BOOK } }, OTHER_BOOK)
+    TestRunner:assertEqual(file, OTHER_BOOK, "with no book open: the same")
+    TestRunner:assertEqual(elsewhere, true)
+    file, elsewhere = target("book", ui, { features = { book_metadata = { file = OTHER_BOOK } } }, OTHER_BOOK)
+    TestRunner:assertEqual(file, OTHER_BOOK, "a book action on another book: as before")
+    TestRunner:assertEqual(elsewhere, true)
+    file, elsewhere = target("book", ui, { features = { _xray_entry_book = OTHER_BOOK } }, OPEN_BOOK)
+    TestRunner:assertEqual(elsewhere, false, "the key is a highlight-shaped request's alone")
+    -- the open document's place is the fallback only for a run read from it
+    TestRunner:assertTrue(dialogs:find("or (ui and ui.document and not is_file_browser_target\n"
+        .. '                        and require("koassistant.request.context_extractor")', 1, true) ~= nil,
+        "the protection's own read of the position goes by the same target")
+    TestRunner:assertTrue(dialogs:find('and not (context == "highlight" and config.features and config.features._xray_entry_book == false) then',
+        1, true) ~= nil, "a run of no book has no protection to apply")
+
+    -- 2. who may get the protection line at all (the request config's own lines)
+    local c = assert(dialogs:find("        local spoiler_excluded = features._spoiler_exclude == true\n", 1, true))
+    local d = assert(dialogs:find("            features._spoiler_live = true\n        end\n", c, true))
+    local eligible = assert(loadChunk("return function(features, action)\n"
+        .. dialogs:sub(c, d + #"            features._spoiler_live = true\n        end\n" - 1)
+        .. "\nreturn features._spoiler_live\nend", "eligible"))()
+    TestRunner:assertEqual(eligible({}, { id = "explain" }), true, "a passage of the open book")
+    TestRunner:assertEqual(eligible({ _xray_entry_book = OTHER_BOOK }, { id = "explain" }), true, "another book's window: that book's")
+    TestRunner:assertEqual(eligible({ _xray_entry_book = false }, { id = "explain" }), nil, "a general chat's window: none")
+    TestRunner:assertEqual(eligible({ is_general_context = true }, nil), nil, "a general chat, as before")
+    TestRunner:assertEqual(eligible({}, { id = "translate", skip_spoiler = true }), nil, "an action that skips it, as before")
+
+    -- 3. the line itself, at every send: the run's own book's protection and saved place
+    local BTR = require("koassistant.tools.book_tool_runner")
+    local saved_extractor = package.loaded["koassistant.request.context_extractor"]
+    local saved_resolve = require("koassistant.storage.doc_settings").resolve
+    package.loaded["koassistant.request.context_extractor"] = {
+        new = function() return { getReadingProgress = function() return { formatted = "12%" } end } end,
+    }
+    local other_place = 0.64
+    require("koassistant.storage.doc_settings").resolve = function(path)
+        TestRunner:assertEqual(path, OTHER_BOOK, "the book that is read is the run's own")
+        return { readSetting = function(_self, key)
+            if key == "percent_finished" then return other_place end
+            return nil
+        end }
+    end
+    local open_ui = { document = { file = OPEN_BOOK }, doc_settings = { readSetting = function() return nil end } }
+    local function line(features)
+        features._spoiler_live = true
+        return BTR._liveSpoilerLine({ features = features, provider = "anthropic" }, open_ui)
+    end
+    local ok, err = pcall(function()
+        local own = line({})
+        TestRunner:assertTrue(type(own) == "string" and own:find("12%", 1, true) ~= nil, "the open book's passage: its live place")
+        local same = line({ _xray_entry_book = OPEN_BOOK })
+        TestRunner:assertTrue(type(same) == "string" and same:find("12%", 1, true) ~= nil, "a window of the open book: the same")
+        local other = line({ _xray_entry_book = OTHER_BOOK })
+        TestRunner:assertTrue(type(other) == "string", "another book's window is protected by that book's own setting")
+        TestRunner:assertTrue(other:find("64%", 1, true) ~= nil, "with that book's saved place: " .. other:sub(1, 80))
+        TestRunner:assertTrue(other:find("12%", 1, true) == nil, "never the open book's")
+        other_place = nil
+        local unread = line({ _xray_entry_book = OTHER_BOOK })
+        TestRunner:assertEqual(unread, require("koassistant.prompts.templates").SPOILER_FREE_NUDGE_NO_PROGRESS,
+            "a book with no saved place: the line that names none")
+        TestRunner:assertEqual(line({ _xray_entry_book = false }), nil, "a general chat's window: no line at all")
+    end)
+    package.loaded["koassistant.request.context_extractor"] = saved_extractor
+    require("koassistant.storage.doc_settings").resolve = saved_resolve
+    TestRunner:assertTrue(ok, tostring(err))
+
+    -- 4. the book's name: an action on words of a window that has a book names
+    -- it, from the run's own book's identity (the dispatch's own lines)
+    local e = assert(dialogs:find("        local window_book = non_document_selection and should_include_book\n", 1, true))
+    local f = assert(dialogs:find("            message_data.book_author = book_metadata.author\n        end\n", e, true))
+    local named = assert(loadChunk("return function(non_document_selection, should_include_book, window_chat, per_book_file, book_metadata)\n"
+        .. "local message_data = {}\n"
+        .. dialogs:sub(e, f + #"            message_data.book_author = book_metadata.author\n        end\n" - 1)
+        .. "\nreturn message_data\nend", "named"))()
+    local meta = { title = "The Other Book", author = "Its Author" }
+    local got = named(true, true, { kind = "chat" }, OTHER_BOOK, meta)
+    TestRunner:assertEqual(got.book_title, "The Other Book", "the window's book, by the identity the run was handed")
+    TestRunner:assertEqual(got.book_author, "Its Author")
+    TestRunner:assertEqual(named(true, true, { kind = "chat" }, nil, meta).book_title, nil, "a window of no book names none")
+    TestRunner:assertEqual(named(true, false, { kind = "chat" }, OTHER_BOOK, meta).book_title, nil,
+        "an action that names no book in the book (Translate, a dictionary action) names none in a window")
+    TestRunner:assertEqual(named(true, true, nil, OTHER_BOOK, meta).book_title, nil,
+        "words that are no window's selection: as before (the open book's identity is not theirs)")
+    TestRunner:assertEqual(named(true, true, { kind = "chat" }, OTHER_BOOK, nil).book_title, nil, "no identity handed over: none invented")
+    TestRunner:assertEqual(named(false, true, { kind = "chat" }, OPEN_BOOK, meta).book_title, nil,
+        "a passage of the book goes the book's own way, below")
+    got = named(true, true, { kind = "footnote" }, OPEN_BOOK, { title = "notes file", author = "", title_from_filename = true })
+    TestRunner:assertEqual(got.book_title_from_filename, true, "a file name standing in for a title is said to be one")
+    -- and ui.doc_props, the OPEN book's, is not read for it
+    TestRunner:assertTrue(dialogs:sub(e, f):find("doc_props", 1, true) == nil)
+    TestRunner:assertTrue(dialogs:find("        if should_include_book and not non_document_selection then\n", f, true) ~= nil,
+        "every other selection outside the page still takes no book's identity")
+end)
+
+-- ── A model picked in a chat window, then anything else ─────────────────────
+-- A typed chat with nothing picked at Send runs on the module's shared
+-- configuration. The gear's model row writes the chat's pick: on the shared
+-- table it would send the next request of anything to that model, and the
+-- next entry point would clear it under the chat (B806).
+TestRunner:test("a model picked in a chat window's gear is on the chat's own config, never the shared one", function()
+    local ChatGPTViewer = require("koassistant.ui.chatgptviewer")
+    local Dialogs = require("koassistant.ui.dialogs")
+    local ModelSwitch = require("koassistant.ui.model_switch")
+    local shared = { provider = "anthropic", model = "mine", features = { is_general_context = true },
+        provider_settings = { anthropic = { model = "mine" } }, api_params = {} }
+    local plugin = {
+        settings = { readSetting = function() return {} end },
+        getCurrentProvider = function() return "anthropic" end,
+        getCurrentModel = function() return "mine" end,
+        onKOAssistantAISettings = function() end,
+    }
+    local viewer = setmetatable({
+        configuration = shared, _plugin = plugin, onAskQuestion = function() end,
+        isMachineTranslation = function() return false end,
+    }, { __index = ChatGPTViewer })
+    TestRunner:assertTrue(viewer:hasReplyModel(), "a chat window with a Reply button")
+    local saved_show = ModelSwitch.show
+    local list
+    ModelSwitch.show = function(_plugin, _on_switched, opts) list = opts end
+    local saved_notification = package.loaded["ui/widget/notification"]
+    package.loaded["ui/widget/notification"] = { new = function(_self, o) return o end }
+    local rows = viewer:chatGearRows(function() end)
+    rows[1][1].callback()
+    list.pick("openai", "picked")
+    ModelSwitch.show = saved_show
+    package.loaded["ui/widget/notification"] = saved_notification
+    TestRunner:assertTrue(viewer.configuration ~= shared, "the window now holds a config of its own")
+    TestRunner:assertEqual(viewer.configuration.features._session_model.model, "picked", "with the pick on it")
+    TestRunner:assertEqual(shared.features._session_model, nil, "the shared table holds no pick")
+    TestRunner:assertEqual(shared.model, "mine", "and its model is the reader's")
+    local provider, model = Dialogs.replyTarget(viewer.configuration, plugin)
+    TestRunner:assertEqual(tostring(provider) .. "/" .. tostring(model), "openai/picked", "the next reply goes to the pick")
+    provider, model = Dialogs.replyTarget(shared, plugin)
+    TestRunner:assertEqual(tostring(provider) .. "/" .. tostring(model), "anthropic/mine", "anything else goes where it went")
+    -- a second pick stays on the same private config
+    local held = viewer.configuration
+    TestRunner:assertTrue(Dialogs.privateChatConfig(viewer) == held, "a private config is not copied again")
+end)
+
+-- The list's second tab, Global, and its row Follow global: the reader's model
+-- is the settings' (switched for good), and what the chat holds is a mark on
+-- its OWN config that says "follow", never anything on the shared table.
+TestRunner:test("Global in a chat's gear switches the reader's model; the chat follows through a mark on its own config", function()
+    local ChatGPTViewer = require("koassistant.ui.chatgptviewer")
+    local Dialogs = require("koassistant.ui.dialogs")
+    local ModelSwitch = require("koassistant.ui.model_switch")
+    local mine = { provider = "anthropic", model = "mine" }
+    local switched = {}
+    local plugin = {
+        settings = { readSetting = function() return {} end },
+        getCurrentProvider = function() return mine.provider end,
+        getCurrentModel = function() return mine.model end,
+        switchModel = function(_self, provider, model)
+            switched[#switched + 1] = provider .. "/" .. model
+            mine.provider, mine.model = provider, model
+        end,
+        onKOAssistantAISettings = function() end,
+    }
+    local function window(config)
+        return setmetatable({
+            configuration = config, _plugin = plugin, onAskQuestion = function() end,
+            isMachineTranslation = function() return false end,
+        }, { __index = ChatGPTViewer })
+    end
+    local saved_show = ModelSwitch.show
+    local list
+    ModelSwitch.show = function(_plugin, _on_switched, opts) list = opts end
+    local saved_notification = package.loaded["ui/widget/notification"]
+    package.loaded["ui/widget/notification"] = { new = function(_self, o) return o end }
+
+    -- a typed chat on the shared configuration
+    local shared = { provider = "anthropic", model = "mine", features = { is_general_context = true },
+        provider_settings = { anthropic = { model = "mine" } }, api_params = {} }
+    local viewer = window(shared)
+    local rows = viewer:chatGearRows(function() end)
+    TestRunner:assertEqual(rows[1][1].text, "Model: mine", "a chat on the reader's model: no mark of its own")
+    rows[1][1].callback()
+    TestRunner:assertEqual(list.lead[1].text, "● Follow global (mine)", "it follows")
+    list.tabs[2].callback()
+    list.pick("openai", "new-mine")
+    TestRunner:assertEqual(table.concat(switched, " "), "openai/new-mine", "the reader's model is switched for good")
+    TestRunner:assertTrue(viewer.configuration ~= shared, "the window holds a config of its own")
+    TestRunner:assertTrue(viewer.configuration.features._session_model.follow == true, "with the mark that says follow")
+    TestRunner:assertEqual(shared.features._session_model, nil, "the shared table holds no mark")
+    local provider, model = Dialogs.replyTarget(viewer.configuration, plugin)
+    TestRunner:assertEqual(tostring(provider) .. "/" .. tostring(model), "openai/new-mine", "the chat's next reply goes to the reader's new model")
+
+    -- a chat started on a model of its own (an action's): Follow global brings it to the reader's
+    local baked = { provider = "groq", model = "fast", features = {},
+        provider_settings = { groq = { model = "fast" } }, api_params = {} }
+    local second = window(baked)
+    rows = second:chatGearRows(function() end)
+    TestRunner:assertEqual(rows[1][1].text, "Model: fast (this chat)", "a chat on another model than the reader's says so")
+    rows[1][1].callback()
+    TestRunner:assertEqual(list.lead[1].text, "○ Follow global (new-mine)", "Follow global is offered, unmarked")
+    TestRunner:assertEqual(list.current.provider .. "/" .. list.current.model, "groq/fast", "its own model is the marked one")
+    list.lead[1].callback()
+    TestRunner:assertTrue(second.configuration.features._session_model.follow == true, "told to follow, on its own config")
+    TestRunner:assertEqual(baked.features._session_model, nil, "the config it was started with holds no mark")
+    provider, model = Dialogs.replyTarget(second.configuration, plugin)
+    TestRunner:assertEqual(tostring(provider) .. "/" .. tostring(model), "openai/new-mine", "its next reply goes to the reader's model")
+    TestRunner:assertEqual(#switched, 1, "Follow global switches nothing of the reader's")
+    rows = second:chatGearRows(function() end)
+    TestRunner:assertEqual(rows[1][1].text, "Model: new-mine", "and the row has no mark of its own again")
+
+    ModelSwitch.show = saved_show
+    package.loaded["ui/widget/notification"] = saved_notification
+end)
+
+TestRunner:test("windows without a Reply button get no model row: Quick Settings alone", function()
+    local ChatGPTViewer = require("koassistant.ui.chatgptviewer")
+    local plugin = {
+        settings = { readSetting = function() return {} end },
+        getCurrentProvider = function() return "anthropic" end,
+        getCurrentModel = function() return "mine" end,
+        onKOAssistantAISettings = function() end,
+    }
+    local function window(fields)
+        fields.configuration = fields.configuration or { features = {} }
+        fields._plugin = plugin
+        fields.onAskQuestion = function() end
+        if fields.isMachineTranslation == nil then fields.isMachineTranslation = function() return false end end
+        return setmetatable(fields, { __index = ChatGPTViewer })
+    end
+    for _i, case in ipairs({
+        { name = "a saved result", w = window({ simple_view = true }) },
+        { name = "a dictionary window", w = window({ minimal_buttons = true }) },
+        { name = "a translate window", w = window({ translate_view = true }) },
+        { name = "a translation no model wrote", w = window({ isMachineTranslation = function() return true end }) },
+    }) do
+        TestRunner:assertTrue(not case.w:hasReplyModel(), case.name .. ": no reply model")
+        local rows = case.w:chatGearRows(function() end)
+        TestRunner:assertEqual(#rows, 1, case.name .. ": one row")
+        TestRunner:assertEqual(rows[1][1].text, "Quick Settings", case.name)
+    end
+    TestRunner:assertEqual(#window({ _no = true }):chatGearRows(function() end), 2, "a chat window: both rows")
+end)
+
 print(string.format("\n=== Results: %d passed, %d failed ===", TestRunner.passed, TestRunner.failed))
 return TestRunner.failed == 0

@@ -10,6 +10,10 @@
 --   * after a carried-list edit the page on screen and the pages under it are
 --     rebuilt, and an emptied page pops back
 --   * project groups get their own wording
+--   * the lists of entries: a line of description under each name (the role
+--     beside the name, the source at the row's end, the line worded when the
+--     row is drawn), or the names alone with the right column they had; a
+--     described page's row count stays that page's own
 --
 -- Run: lua tests/unit/test_xray_browser_carried.lua  (or lua tests/run_tests.lua --unit)
 
@@ -45,7 +49,10 @@ local function class()
     function C:extend(o) return setmetatable(o or {}, { __index = self }) end
     return C
 end
-for _idx, name in ipairs({ "ui/event", "ui/widget/menu", "ui/widget/textviewer" }) do
+for _idx, name in ipairs({ "ui/event", "ui/widget/menu", "ui/widget/textviewer",
+        -- named by the row engine when it loads; nothing is drawn here
+        "ui/widget/horizontalgroup", "ui/widget/overlapgroup", "ui/widget/verticalspan",
+        "ui/widget/container/leftcontainer", "ui/widget/container/rightcontainer" }) do
     if not package.loaded[name] then stub(name, class()) end
 end
 -- The right-column fitter measures text: eight units a byte is enough here
@@ -134,6 +141,10 @@ ActionCache.addNeverMergePair = function(_file, a, b) never_pairs[#never_pairs +
 
 local had_browser = package.loaded["koassistant.xray.xray_browser"]
 package.loaded["koassistant.xray.xray_browser"] = nil
+-- The row engine keeps the widgets it finds when it loads: the browser loads
+-- it here, against this file's stand-ins, and it goes with them at the end
+local had_list_rows = package.loaded["koassistant.ui.list_rows"]
+package.loaded["koassistant.ui.list_rows"] = nil
 local XrayBrowser = require("koassistant.xray.xray_browser")
 local XrayParser = require("koassistant.xray.xray_parser")
 
@@ -159,7 +170,7 @@ local function xray()
     return data
 end
 
-local function browser(data)
+local function browser(data, features)
     local menu = { item_table = {}, paths = {} }
     function menu:switchItemTable(title, items)
         self.title = title
@@ -168,7 +179,7 @@ local function browser(data)
     return setmetatable({
         xray_data = data or xray(),
         metadata = { book_file = "/b/vol3.epub", plugin = {}, enable_emoji = false,
-            configuration = { features = {} }, title = "Volume Three" },
+            configuration = { features = features or {} }, title = "Volume Three" },
         nav_stack = {},
         menu = menu,
         _ledger_gen = 0,
@@ -186,6 +197,9 @@ local function texts(items)
     for i, it in ipairs(items) do out[i] = it.text end
     return table.concat(out, "|")
 end
+-- The lists of entries as names alone (Settings: X-Ray, Entry Lists): the
+-- role and the source share the row's right column
+local function namesBrowser(data) return browser(data, { xray_entry_lists = "names" }) end
 -- A carried row's right column is fitted when the Menu shows the row
 local function right(item)
     if item.mandatory_func then return item.mandatory_func() end
@@ -243,9 +257,24 @@ TestRunner:test("a category page: own entries, the header, then carried entries 
     local items = b.menu.item_table
     TestRunner:assertEqual(items[2].separator, true, "a line closes this book's own rows")
     TestRunner:assertEqual(items[3].bold, true, "the header")
-    TestRunner:assertEqual(right(items[6]), "Netmender · Book 1", "role, then the book's number in the series")
-    TestRunner:assertEqual(right(items[4]), "Book 2", "no role: the source alone")
-    TestRunner:assertEqual(right(items[5]), "Harbormaster · A Companion",
+    TestRunner:assertEqual(items[3].list_row.heading, true,
+        "among bold names it is drawn as a heading: regular weight, low on its line")
+    TestRunner:assertEqual(type(items[3].callback), "function", "a row that does nothing")
+    -- The second line (the default): the role beside the name, where the
+    -- entry comes from at the row's end, its first sentence underneath
+    TestRunner:assertEqual(items[1].list_row.beside, "Lead")
+    TestRunner:assertEqual(items[1].list_row.right, nil, "this book's own row names no source")
+    TestRunner:assertEqual(items[1].list_row.detail(), "This book's lead.")
+    TestRunner:assertEqual(right(items[1]), nil, "and has no right column")
+    TestRunner:assertEqual(items[6].list_row.beside, "Netmender")
+    TestRunner:assertEqual(items[6].list_row.right(), "Book 1", "the book's number in the series")
+    TestRunner:assertEqual(items[6].list_row.detail(), "Mended the nets.")
+    TestRunner:assertEqual(right(items[6]), nil)
+    TestRunner:assertEqual(items[4].list_row.beside, nil, "no role")
+    TestRunner:assertEqual(items[4].list_row.right(), "Book 2")
+    TestRunner:assertEqual(items[4].list_row.detail(), "", "no text: the row keeps its name alone")
+    TestRunner:assertEqual(items[5].list_row.beside, "Harbormaster")
+    TestRunner:assertEqual(items[5].list_row.right(), "A Companion",
         "a source outside the series is named by its title")
     -- A carried row opens the carried entry's page, walking this page's carried rows
     local opened
@@ -255,6 +284,23 @@ TestRunner:test("a category page: own entries, the header, then carried entries 
     TestRunner:assertEqual(opened.idx, 1, "its raw ledger index, for the edit actions")
     TestRunner:assertEqual(#opened.nav.rows, 3, "the arrows walk this category's carried rows")
     TestRunner:assertEqual(opened.nav.index, 3)
+end)
+
+TestRunner:test("names alone: the same rows, the role and the source in the right column", function()
+    dial, group_kind = "categories", "series"
+    local b = namesBrowser()
+    b:showCategoryItems(categoryOf(b, "characters"))
+    local items = b.menu.item_table
+    TestRunner:assertEqual(texts(items), "Zora|Abel|From earlier books (3)|brandt|Kell|Tove")
+    TestRunner:assertEqual(items[3].bold, true, "the header is the bold row it was")
+    TestRunner:assertEqual(items[3].list_row, nil)
+    TestRunner:assertEqual(items[1].list_row, nil, "no second line")
+    TestRunner:assertEqual(right(items[1]), "Lead")
+    TestRunner:assertEqual(right(items[6]), "Netmender · Book 1", "role, then the book's number in the series")
+    TestRunner:assertEqual(items[6].list_row, nil)
+    TestRunner:assertEqual(right(items[4]), "Book 2", "no role: the source alone")
+    TestRunner:assertEqual(right(items[5]), "Harbormaster · A Companion",
+        "a source outside the series is named by its title")
 end)
 
 TestRunner:test("nothing set is the dial on: in their categories, and the carried list stays", function()
@@ -277,13 +323,13 @@ TestRunner:test("a carried row's right column is fitted when the row is shown, o
     TW.new = function(self, o) measured = measured + 1; return saved_new(self, o) end
     local ok, err = pcall(function()
         dial = "list"
-        local own = browser()
+        local own = namesBrowser()
         own:showCategoryItems(categoryOf(own, "characters"))
         local own_only = measured
         TestRunner:assertTrue(own_only > 0, "this book's own rows are fitted as the page is built")
         measured = 0
         dial = "categories"
-        local b = browser()
+        local b = namesBrowser()
         b:showCategoryItems(categoryOf(b, "characters"))
         TestRunner:assertEqual(#b.menu.item_table, 6, "own rows, the header, three carried rows")
         TestRunner:assertEqual(measured, own_only, "the carried rows cost nothing until they are shown")
@@ -297,6 +343,248 @@ TestRunner:test("a carried row's right column is fitted when the row is shown, o
     end)
     TW.new = saved_new
     if not ok then error(err, 0) end
+end)
+
+-- With a line under each name nothing is measured or worded while the page
+-- is built: the row engine asks for a row's words when it draws the row.
+TestRunner:test("a described row is worded when it is drawn, not when its page is built", function()
+    dial, group_kind = "categories", "series"
+    local TW = package.loaded["ui/widget/textwidget"]
+    local XrayCard = require("koassistant.xray.xray_card")
+    local saved_new, saved_line, measured, worded = TW.new, XrayCard.listLine, 0, 0
+    TW.new = function(self, o) measured = measured + 1; return saved_new(self, o) end
+    XrayCard.listLine = function(...) worded = worded + 1; return saved_line(...) end
+    local ok, err = pcall(function()
+        local b = browser()
+        b:showCategoryItems(categoryOf(b, "characters"))
+        TestRunner:assertEqual(#b.menu.item_table, 6, "own rows, the header, three carried rows")
+        TestRunner:assertEqual(measured, 0, "no text is measured while the page is built")
+        TestRunner:assertEqual(worded, 0, "and no line is worded")
+        TestRunner:assertEqual(b.menu.item_table[1].list_row.detail(), "This book's lead.")
+        TestRunner:assertEqual(worded, 1, "one row drawn, one line worded")
+    end)
+    TW.new, XrayCard.listLine = saved_new, saved_line
+    if not ok then error(err, 0) end
+end)
+
+TestRunner:test("an entry's own name at the start of its line is not said twice", function()
+    dial = "list"
+    local data = xray()
+    data.characters[1].description = "Zora leads the crossing. She is tired."
+    data.characters[2].description = "Abel, her rival, waits."
+    local b = browser(data)
+    b:showCategoryItems(categoryOf(b, "characters"))
+    TestRunner:assertEqual(b.menu.item_table[1].list_row.detail(), "… leads the crossing.",
+        "the name stands right above: the line starts after it, the cut marked")
+    TestRunner:assertEqual(b.menu.item_table[2].list_row.detail(), "Abel, her rival, waits.",
+        "only before a space: nothing is guessed about a comma")
+end)
+
+TestRunner:test("an event's chapter stands at the row's end, its significance underneath", function()
+    dial = "list"
+    local data = xray()
+    data.timeline = {
+        { event = "The ford floods", chapter = "Chapter 2", significance = "Nobody can cross. The town waits." },
+        { event = "The nets are cut" },
+    }
+    local b = browser(data)
+    local cat = categoryOf(b, "timeline")
+    TestRunner:assertTrue(cat ~= nil, "the fixture has a timeline")
+    b:showCategoryItems(cat)
+    local row = b.menu.item_table[1]
+    TestRunner:assertEqual(row.text, "The ford floods")
+    TestRunner:assertEqual(row.list_row.beside, nil, "an event has no role")
+    TestRunner:assertEqual(row.list_row.right, "Chapter 2")
+    TestRunner:assertEqual(row.list_row.detail(), "Nobody can cross.")
+    TestRunner:assertEqual(b.menu.item_table[2].list_row.right, nil, "no chapter: nothing at the row's end")
+    TestRunner:assertEqual(b.menu.item_table[2].list_row.detail(), "")
+end)
+
+-- A page of described rows holds fewer, taller rows. The count is that
+-- page's own: the page before it, a page opened from it that states no
+-- display, and the first page after an edit all get the list's own count.
+TestRunner:test("a described page's row count is that page's alone", function()
+    dial, group_kind = "categories", "series"
+    local ListRows = require("koassistant.ui.list_rows")
+    local saved_per_page = ListRows.perPage
+    local asked_with
+    ListRows.perPage = function(_menu, plain) asked_with = plain return 11 end
+    local ok, err = pcall(function()
+        local b = browser()
+        b._base_metrics = {}
+        local recalculated = 0
+        b.menu._recalculateDimen = function() recalculated = recalculated + 1 end
+        TestRunner:assertEqual(b:_displayFor(b:buildCategoryItems()), nil, "a page of plain rows states nothing")
+        b:showCategoryItems(categoryOf(b, "characters"))
+        TestRunner:assertEqual(b.menu.items_per_page, 11, "as many rows as two lines allow")
+        TestRunner:assertEqual(asked_with, 14, "never more than the list's rows of one line")
+        TestRunner:assertEqual(b.menu.single_line, true)
+        TestRunner:assertEqual(b._lines_page, true)
+        -- a page that states no display, opened from it
+        b:navigateForward("Results", { { text = "x" } })
+        TestRunner:assertEqual(b.menu.items_per_page, nil, "the list's own count again")
+        TestRunner:assertEqual(b._lines_page, nil)
+        -- and back
+        b:navigateBack()
+        TestRunner:assertEqual(b.menu.items_per_page, 11, "the described page comes back as it was")
+        TestRunner:assertEqual(b._lines_page, true)
+        b:navigateBack()
+        TestRunner:assertEqual(b.menu.items_per_page, nil, "the first page")
+        TestRunner:assertEqual(b._lines_page, nil)
+        -- after an edit the browser is rebuilt from its first page
+        b:showCategoryItems(categoryOf(b, "characters"))
+        recalculated = 0
+        b:_unwindToRoot()
+        TestRunner:assertEqual(b.menu.items_per_page, nil, "the first page never keeps a described page's count")
+        TestRunner:assertTrue(recalculated > 0, "and the list is laid out for it")
+        TestRunner:assertEqual(#b.nav_stack, 0)
+    end)
+    ListRows.perPage = saved_per_page
+    if not ok then error(err, 0) end
+end)
+
+TestRunner:test("names alone: a category page states no display", function()
+    dial = "categories"
+    local b = namesBrowser()
+    b:showCategoryItems(categoryOf(b, "characters"))
+    TestRunner:assertEqual(b:_displayFor(b.menu.item_table), nil)
+    TestRunner:assertEqual(b.menu.items_per_page, nil)
+    TestRunner:assertEqual(b._lines_page, nil)
+end)
+
+-- The lists of search results and the picker of the entry a carried name
+-- belongs to are built from one row (XrayBrowser.resultRow): described, the
+-- line under a name found by its text is the sentence that holds the match.
+print("")
+print("  [" .. "search results and the entry picker: one row" .. "]")
+
+TestRunner:test("a result's row, described: the role beside, the label at the row's end, the matching sentence below", function()
+    local item = { name = "Abel", role = "Smith", description = "Abel forges nails. He is Zora's rival at the fair." }
+    local holds = XrayParser.searchMatcher("RIVAL")
+    local row = XrayBrowser.resultRow({ name = "Abel", item = item, category_key = "characters",
+        label = "Cast (desc.)", match_field = "description", holds = holds, indent = true }, true)
+    TestRunner:assertEqual(row.text, "Abel", "no indent: the row has two lines of its own")
+    TestRunner:assertEqual(row.mandatory, nil)
+    TestRunner:assertEqual(row.list_row.beside, "Smith")
+    TestRunner:assertEqual(row.list_row.right, "Cast (desc.)")
+    TestRunner:assertEqual(row.list_row.detail(), "He is Zora's rival at the fair.", "the sentence that holds the match")
+    local by_name = XrayBrowser.resultRow({ name = "Abel", item = item, category_key = "characters",
+        label = "Cast", match_field = "name", holds = holds }, true)
+    TestRunner:assertEqual(by_name.list_row.detail(), "… forges nails.", "found by its name: the line every list shows")
+    local event = XrayBrowser.resultRow({ name = "The ford floods", category_key = "timeline", label = "Story Arc",
+        item = { event = "The ford floods", chapter = "Chapter 2", significance = "Nobody can cross." } }, true)
+    TestRunner:assertEqual(event.list_row.beside, nil, "an event's chapter is no role")
+    TestRunner:assertEqual(event.list_row.detail(), "Nobody can cross.")
+    local bare = XrayBrowser.resultRow({ name = "Saltrest", item = { name = "Saltrest" }, category_key = "locations", label = "" }, true)
+    TestRunner:assertEqual(bare.list_row.right, nil, "no label: nothing at the row's end")
+    TestRunner:assertEqual(bare.list_row.detail(), "")
+end)
+
+TestRunner:test("a result's row, names alone: the row it was", function()
+    local row = XrayBrowser.resultRow({ name = "Abel", item = { name = "Abel", role = "Smith" }, category_key = "characters",
+        label = "Cast (alias)", indent = true }, false)
+    TestRunner:assertEqual(row.text, "  Abel", "indented under its group's heading")
+    TestRunner:assertEqual(row.mandatory, "Cast (alias)")
+    TestRunner:assertEqual(row.mandatory_dim, true)
+    TestRunner:assertEqual(row.list_row, nil)
+    local fitted = XrayBrowser.resultRow({ name = "Tove", label = "Volume One (alias)", names_label = "Vol… (alias)" }, false)
+    TestRunner:assertEqual(fitted.text, "Tove")
+    TestRunner:assertEqual(fitted.mandatory, "Vol… (alias)", "the right column takes the fitted label")
+end)
+
+TestRunner:test("a group's heading: the bold row among names, a heading among described rows", function()
+    local plain = XrayBrowser.headingRow("From Volume One", false)
+    TestRunner:assertEqual(plain.text, "From Volume One")
+    TestRunner:assertEqual(plain.bold, true)
+    TestRunner:assertEqual(plain.list_row, nil, "KOReader's own row")
+    TestRunner:assertEqual(type(plain.callback), "function", "KOReader's list needs one")
+    local quiet = XrayBrowser.headingRow("From Volume One", true)
+    TestRunner:assertEqual(quiet.text, "From Volume One")
+    TestRunner:assertEqual(quiet.list_row.heading, true)
+    TestRunner:assertEqual(quiet.bold, true, "the bold row stays underneath, should the heading not be drawn")
+    TestRunner:assertTrue(quiet.list_row ~= XrayBrowser.headingRow("x", true).list_row, "a table of its own each time")
+end)
+
+TestRunner:test("the search's results: this book's entries and the carried ones, each with the sentence that holds the match", function()
+    dial, group_kind = "categories", "series"
+    local ListRows = require("koassistant.ui.list_rows")
+    local saved_per_page = ListRows.perPage
+    ListRows.perPage = function() return 11 end
+    local ok, err = pcall(function()
+        local data = xray()
+        data.characters[2].description = "This book's rival. He mends nets badly."
+        local b = browser(data)
+        b._base_metrics = {}
+        b:showSearchResults("nets")
+        TestRunner:assertEqual(b.menu.title, "Results for \"nets\" (2)")
+        local items = b.menu.item_table
+        local abel = rowByText(items, "Abel")
+        TestRunner:assertEqual(abel.mandatory, nil)
+        TestRunner:assertEqual(abel.list_row.beside, "Rival")
+        TestRunner:assertEqual(abel.list_row.right, "Cast (desc.)")
+        TestRunner:assertEqual(abel.list_row.detail(), "He mends nets badly.")
+        local tove = rowByText(items, "Tove")
+        TestRunner:assertEqual(tove.list_row.beside, "Netmender")
+        TestRunner:assertEqual(tove.list_row.right, "Book 1", "a carried entry's book, as the carried lists name it")
+        TestRunner:assertEqual(tove.list_row.detail(), "Mended the nets.")
+        TestRunner:assertEqual(rowByText(items, "Add \"nets\" as an alias…").list_row, nil, "the page's other rows are plain")
+        TestRunner:assertEqual(rowByText(items, "Carried from earlier books").list_row.heading, true,
+            "the carried group's heading is one among described rows")
+        TestRunner:assertEqual(b.menu.items_per_page, 11, "a described page: as many rows as two lines allow")
+        TestRunner:assertEqual(b._lines_page, true)
+        TestRunner:assertEqual(type(abel.callback), "function")
+        -- found by another name: the tag stays, the line is the entry's first sentence
+        data[XrayParser.DORMANT_KEY][1].aliases = { "the Mender" }
+        local b2 = browser(data)
+        local _title, by_alias = b2:_searchResultsPage("mender")
+        local tove2 = rowByText(by_alias, "Tove")
+        TestRunner:assertEqual(tove2.list_row.right, "Book 1 (alias)")
+        TestRunner:assertEqual(tove2.list_row.detail(), "Mended the nets.")
+    end)
+    ListRows.perPage = saved_per_page
+    if not ok then error(err, 0) end
+end)
+
+TestRunner:test("the search's results, names alone: the rows and the page they were", function()
+    dial, group_kind = "categories", "series"
+    local data = xray()
+    data.characters[2].description = "This book's rival. He mends nets badly."
+    local b = namesBrowser(data)
+    b:showSearchResults("nets")
+    local items = b.menu.item_table
+    local abel, tove = rowByText(items, "Abel"), rowByText(items, "Tove")
+    TestRunner:assertEqual(abel.list_row, nil)
+    TestRunner:assertEqual(abel.mandatory, "Cast (desc.)")
+    TestRunner:assertEqual(tove.list_row, nil)
+    TestRunner:assertEqual(tove.mandatory, "Volume One", "the source's title, fitted")
+    local heading = rowByText(items, "Carried from earlier books")
+    TestRunner:assertEqual(heading.list_row, nil, "the group's heading is the bold row it was")
+    TestRunner:assertEqual(heading.bold, true)
+    TestRunner:assertEqual(b.menu.items_per_page, nil, "no display stated")
+    TestRunner:assertEqual(b._lines_page, nil)
+end)
+
+TestRunner:test("the picker of the entry a carried name belongs to: each entry with its line, its first other name at the row's end", function()
+    dial, group_kind = "categories", "series"
+    local data = xray()
+    data.characters[1].aliases = { "the Lead", "Z" }
+    local b = browser(data)
+    b:showDormantLinkPicker(1, data[XrayParser.DORMANT_KEY][1])
+    TestRunner:assertEqual(b.menu.title, "Tove is which Cast entry?")
+    TestRunner:assertEqual(texts(b.menu.item_table), "Zora|Abel")
+    local zora, abel = b.menu.item_table[1], b.menu.item_table[2]
+    TestRunner:assertEqual(zora.list_row.beside, "Lead")
+    TestRunner:assertEqual(zora.list_row.right, "the Lead")
+    TestRunner:assertEqual(zora.list_row.detail(), "This book's lead.")
+    TestRunner:assertEqual(abel.list_row.right, nil, "no other name: nothing at the row's end")
+    TestRunner:assertEqual(type(zora.callback), "function")
+    TestRunner:assertEqual(b._lines_page, true, "the page is pushed as a described page")
+    local n = namesBrowser(data)
+    n:showDormantLinkPicker(1, data[XrayParser.DORMANT_KEY][1])
+    TestRunner:assertEqual(n.menu.item_table[1].list_row, nil)
+    TestRunner:assertEqual(n.menu.item_table[1].mandatory, "the Lead", "names alone: the other name in the right column, as it was")
+    TestRunner:assertEqual(n.menu.item_table[2].mandatory, nil)
+    TestRunner:assertEqual(n._lines_page, nil)
 end)
 
 TestRunner:test("a section or an archived version never lists carried entries", function()
@@ -327,8 +615,16 @@ TestRunner:test("it opens on category rows; All is the flat page", function()
     TestRunner:assertEqual(#b.nav_stack, 2, "under the category rows")
     TestRunner:assertEqual(texts(b.menu.item_table), "brandt|Kell|Tove|Saltrest|Runecraft|Emergence",
         "people, places, terms, concepts; name order inside each")
-    TestRunner:assertEqual(right(rowByText(b.menu.item_table, "Tove")), "Cast · Volume One",
-        "the flat page keeps the category tag and the source title beside each name")
+    local tove = rowByText(b.menu.item_table, "Tove")
+    TestRunner:assertEqual(tove.list_row.right(), "Cast · Volume One",
+        "the flat page keeps the category tag and the source title at the row's end")
+    TestRunner:assertEqual(tove.list_row.beside, "Netmender", "and the role beside the name")
+    TestRunner:assertEqual(rowByText(b.menu.item_table, "Saltrest").list_row.right(), "World · Volume One")
+    -- names alone: the tag and the source in the right column
+    local n = namesBrowser()
+    n:showDormantList()
+    rowByText(n.menu.item_table, "All").callback()
+    TestRunner:assertEqual(right(rowByText(n.menu.item_table, "Tove")), "Cast · Volume One")
 end)
 
 TestRunner:test("a carried entry's page ends on the back button, then the arrows, like an entry page", function()
@@ -711,7 +1007,10 @@ TestRunner:test("a project has no earlier books: its own wording, titles as sour
     TestRunner:assertTrue(rowByText(b:buildCategoryItems(), "Carried from group") ~= nil)
     b:showCategoryItems(categoryOf(b, "characters"))
     TestRunner:assertEqual(b.menu.item_table[3].text, "From the group (3)")
-    TestRunner:assertEqual(right(b.menu.item_table[6]), "Netmender · Volume One", "no book numbers without an order")
+    TestRunner:assertEqual(b.menu.item_table[6].list_row.right(), "Volume One", "no book numbers without an order")
+    local n = namesBrowser()
+    n:showCategoryItems(categoryOf(n, "characters"))
+    TestRunner:assertEqual(right(n.menu.item_table[6]), "Netmender · Volume One")
 end)
 
 print("")
@@ -864,12 +1163,128 @@ TestRunner:test("the entry page shows it and Chat about this does not send it", 
         and not body:find('chat_text .. "\\n\\n" .. first_last', 1, true), "never to the text a chat sends")
 end)
 
+print("")
+print("  [" .. "going back: the list on the page it was left on (B026)" .. "]")
+
+-- KOReader's Menu as far as going back needs it: switchItemTable picks the
+-- page BEFORE the rows a page are recalculated; no item number means page 1,
+-- a negative one keeps the page; the layout clamps a page past the end.
+local function pagedMenu(b, plain_rows)
+    local menu = b.menu
+    menu.page = 1
+    menu.perpage = plain_rows
+    function menu:_recalculateDimen()
+        self.perpage = self.items_per_page or plain_rows
+        self.page_num = math.max(1, math.ceil(#self.item_table / self.perpage))
+        if self.page > self.page_num then self.page = self.page_num end
+    end
+    function menu:switchItemTable(title, items, itemnumber)
+        self.title = title
+        self.item_table = items
+        if itemnumber == nil then
+            self.page = 1
+        elseif itemnumber >= 0 then
+            self.page = math.max(1, math.ceil(math.min(itemnumber, #items) / self.perpage))
+        end
+        self:_recalculateDimen()
+    end
+    return menu
+end
+local function castOf(n)
+    local people = {}
+    for i = 1, n do
+        people[i] = string.format('{"name": "Hand %02d", "role": "Deckhand", "description": "Works the boats."}', i)
+    end
+    return XrayParser.parse('{ "type": "fiction", "characters": [' .. table.concat(people, ",")
+        .. '], "current_state": {"summary": "now"} }')
+end
+
+TestRunner:test("a list of names comes back on its page, and the first page on its own", function()
+    dial = "list"
+    local b = namesBrowser(castOf(40))
+    local menu = pagedMenu(b, 14)
+    b:showCategoryItems(categoryOf(b, "characters"))
+    TestRunner:assertEqual(menu.title, "Cast (40)")
+    TestRunner:assertEqual(menu.page, 1)
+    menu.page = 3 -- the reader turns to the list's last page
+    b:navigateForward("Results", { { text = "x" } })
+    TestRunner:assertEqual(menu.page, 1, "a page opened from it starts on its first page")
+    b:navigateBack()
+    TestRunner:assertEqual(menu.title, "Cast (40)")
+    TestRunner:assertEqual(menu.page, 3, "the list as it was left")
+    b:navigateBack()
+    TestRunner:assertEqual(menu.page, 1, "the first page was left on its page 1, not on the list's 3")
+end)
+
+TestRunner:test("a described list's page is counted in that list's own rows", function()
+    dial = "list"
+    local ListRows = require("koassistant.ui.list_rows")
+    local saved_per_page = ListRows.perPage
+    ListRows.perPage = function() return 11 end
+    local ok, err = pcall(function()
+        local b = browser(castOf(40))
+        b._base_metrics = {}
+        local menu = pagedMenu(b, 14)
+        b:showCategoryItems(categoryOf(b, "characters"))
+        TestRunner:assertEqual(menu.perpage, 11, "eleven described rows a page")
+        menu.page = 4 -- rows 34 to 40: a page that a list of 14 rows a page does not have
+        b:navigateForward("Results", { { text = "x" } })
+        TestRunner:assertEqual(menu.perpage, 14, "the page opened from it holds a list's own rows")
+        b:navigateBack()
+        TestRunner:assertEqual(menu.perpage, 11)
+        TestRunner:assertEqual(menu.page, 4, "page 4 of 4, not cut to the 3 pages of 14 rows")
+    end)
+    ListRows.perPage = saved_per_page
+    if not ok then error(err, 0) end
+end)
+
+TestRunner:test("a list rebuilt shorter while a page was open over it ends on its last page", function()
+    dial = "list"
+    local b = namesBrowser(castOf(40))
+    local menu = pagedMenu(b, 14)
+    b:showCategoryItems(categoryOf(b, "characters"))
+    menu.page = 3
+    b:navigateForward("Results", { { text = "x" } })
+    -- the page under it lists fewer rows by the time the reader comes back
+    local under = b.nav_stack[#b.nav_stack]
+    while #under.items > 20 do table.remove(under.items) end
+    b:navigateBack()
+    TestRunner:assertEqual(menu.page, 2, "20 rows are two pages: the last one")
+end)
+
+-- B907, the line above a list of mentions: a count of one reads "1 mention",
+-- in every scope such a list has
+
+TestRunner:test("one mention is '1 mention': in a chapter, up to a page, in the whole book", function()
+    local line = XrayBrowser.mentionsLine
+    TestRunner:assertEqual(line("The Grafter", nil, 1), "The Grafter: 1 mention")
+    TestRunner:assertEqual(line("The Grafter", nil, 2), "The Grafter: 2 mentions")
+    TestRunner:assertEqual(line("The Grafter", 4, 1), "The Grafter (up to p. 4): 1 mention")
+    TestRunner:assertEqual(line("The Grafter", 4, 0), "The Grafter (up to p. 4): 0 mentions")
+    TestRunner:assertEqual(line(nil, 4, 1), "Whole book (up to p. 4): 1 mention")
+    TestRunner:assertEqual(line(nil, 4, 12), "Whole book (up to p. 4): 12 mentions")
+    TestRunner:assertEqual(line(nil, nil, 1), "Whole book: 1 mention")
+    TestRunner:assertEqual(line(nil, nil, 3), "Whole book: 3 mentions")
+end)
+
+TestRunner:test("no list of mentions words its count by hand", function()
+    local f = assert(io.open("koassistant/xray/xray_browser.lua", "r"))
+    local src = f:read("*a")
+    f:close()
+    -- the one builder, and the chapter list without a title (its own two strings)
+    local _s, plural = src:gsub('_%("[^"\n]-%%%d mentions"%)', "")
+    TestRunner:assertEqual(plural, 5, "four scopes in mentionsLine, and the untitled chapter's")
+    local _t, singular = src:gsub('_%("[^"\n]-%%%d mention"%)', "")
+    TestRunner:assertEqual(singular, 5, "each with its form for a count of one")
+end)
+
 -- ------------------------------------------------------------------ cleanup
 SDS.resolve = saved_resolve
 ActionCache.getAvailableArtifactsWithPinned = saved_artifacts
 ActionCache.getNeverMergePairs, ActionCache.addNeverMergePair = saved_get_never, saved_add_never
 rawset(util, "splitToChars", saved_split)
 package.loaded["koassistant.xray.xray_browser"] = had_browser
+package.loaded["koassistant.ui.list_rows"] = had_list_rows
 for i = #saved, 1, -1 do package.loaded[saved[i].name] = saved[i].value end
 
 return TestRunner:summary()

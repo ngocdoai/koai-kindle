@@ -99,6 +99,7 @@ if configuration.features then
     end
 end
 require("koassistant.core.config_helper").setFileProvider(config_file_defaults.provider)
+require("koassistant.core.config_helper").setFileProviderSettings(config_file_defaults.provider_settings)
 
 -- Helper function to count table entries
 local function table_count(t)
@@ -399,9 +400,15 @@ function AskGPT:init()
   -- Install the dictionary wrapper (the X-Ray intercept and the dictionary
   -- bypass, resolved per lookup)
   self:syncDictionaryBypass()
+  -- A tap on a passage whose note the plugin wrote (the note's format for
+  -- KOReader, the minimal popup again)
+  self:syncKeptNotePopup()
+  -- KOReader's own Translate, when the reader hands it over (read per call)
+  self:syncTranslateTakeover()
 
   -- Register dictionary-popup AI buttons on KOReader's new addToDictButtons API
-  -- (no-op on older builds, which use the legacy onDictButtonsReady event).
+  -- (older builds use the legacy onDictButtonsReady event), and hand finished
+  -- lookups to the Minimal Popup first on every build (B832)
   self:installDictButtonRegistration()
 
   -- Register to main menu immediately
@@ -424,10 +431,13 @@ function AskGPT:init()
     -- Round 5 (per-book intercept): the dict wrapper's install gate consults
     -- the OPEN book's override, so re-evaluate per book open (idempotent)
     self:syncDictionaryBypass()
+    -- needs ui.highlight too (idempotent)
+    self:syncKeptNotePopup()
+    self:syncTranslateTakeover()
     -- Ambient X-Ray marks (slice 2): install the paint module + first scan
     self:syncXrayMarks()
-    -- Backup: ensure new-API dict buttons are registered (idempotent;
-    -- covers cases where ui.dictionary wasn't ready at init time).
+    -- Backup: ensure the showDict wrapper and new-API dict buttons are in
+    -- place (idempotent; covers cases where ui.dictionary wasn't ready at init time).
     self:installDictButtonRegistration()
     -- Auto-reopen X-Ray browser after opening book from file browser
     local XrayBrowser = require("koassistant.xray.xray_browser")
@@ -495,6 +505,8 @@ function AskGPT:init()
     -- session-start catch-up pass (update-checker delay pattern; obeys ALL gates
     -- including the delta cap — it serves only modest cross-session gaps, plan §8.3)
     self:_refreshXrayAutoState()
+    -- a book that shows an imported story guide: brought to the reader's place (free, B840)
+    require("koassistant.xray.story_guide_import").onOpen(self)
     if self._xray_auto_state and self._xray_auto_state.auto_update then
       local XrayAuto = require("koassistant.xray.xray_auto")
       local xa_file = self.ui and self.ui.document and self.ui.document.file
@@ -561,6 +573,8 @@ function AskGPT:init()
   
   -- Patch TextViewer and DictQuickLookup for dictionary + selection popup
   self:patchTextSelectionHandlers()
+  self:patchDictionarySelectionSave()
+  self:patchLookupWindowButtons()
 
   -- Patch FileManager for multi-select support
   self:patchFileManagerForMultiSelect()
@@ -818,7 +832,7 @@ function AskGPT:generateFileDialogRows(file, is_file, book_props)
       local full_action = self.action_service and self.action_service:getAction("book", fb_action.id)
       local action_for_hold = full_action or fb_action
       table.insert(buttons, {
-        text = Constants.koaLabel(ActionService.getActionDisplayText(action_for_hold, features), "file_browser", features),
+        text = Constants.koaLabel(ActionService.getActionDisplayText(action_for_hold, features), "file_browser", features, action_for_hold),
         allow_hold_when_disabled = true,
         callback = function()
           local UIManager = require("ui/uimanager")
@@ -1624,6 +1638,12 @@ function AskGPT:initSettings()
       -- that stored the old one; a fresh install's configuration.lua value is
       -- the reader's own
       _stream_autoscroll_off_migrated = true,
+      -- The Minimal Popup's new default view (B809), the same way
+      _minimal_popup_always_migrated = true,
+      -- Surrounding Context's new default, Sentence (B876), the same way
+      _highlight_context_sentence_migrated = true,
+      -- The (KOA) mark's new default, only names KOReader has too, the same way
+      _koa_mark_same_name_migrated = true,
     }
     if user_config_loaded then
       for k, v in pairs(config_file_defaults.features) do
@@ -3282,6 +3302,9 @@ function AskGPT:getProviderDisplayName(provider_id)
     opencode = "OpenCode Zen",
     opencode_go = "OpenCode Go",
     a2agent = "A2Agent",
+    -- no AI provider: KOReader's translator, where one stands as who
+    -- answered or who is sent to (B785)
+    google_translate = "Google Translate",
   }
   if special[provider_id] then return special[provider_id] end
   -- Built-in provider: capitalize first letter
@@ -3465,6 +3488,14 @@ function AskGPT:removeCustomProvider(provider_id)
       -- Also remove any custom models for this provider
       if features.custom_models and features.custom_models[provider_id] then
         features.custom_models[provider_id] = nil
+      end
+      -- Its image model, and the image Provider when it was this one (B845)
+      features["image_gen_model_" .. provider_id] = nil
+      if features.image_gen_provider == provider_id then features.image_gen_provider = "auto" end
+      -- and the prompt writer's own model when it was one of this provider's (B850)
+      if type(features.image_gen_writer_pick) == "table" and features.image_gen_writer_pick.provider == provider_id then
+        features.image_gen_writer_pick = false
+        if features.image_gen_writer_model == "pick" then features.image_gen_writer_model = "chat" end
       end
 
       -- Remove API key for this provider
@@ -3960,8 +3991,10 @@ end
 
 -- Helper: Show dialog to add a new custom provider
 -- @param preset table: Optional pre-fill values {name, base_url, api_key_required}
--- @param on_change function: optional, called after a successful add
-function AskGPT:showAddCustomProviderDialog(preset, on_change)
+-- @param on_change function: optional, called after a successful add with the
+--        new provider's id
+-- @param on_cancel function: optional, called when the dialog is cancelled
+function AskGPT:showAddCustomProviderDialog(preset, on_change, on_cancel)
   local self_ref = self
 
   local dialog
@@ -3988,6 +4021,7 @@ function AskGPT:showAddCustomProviderDialog(preset, on_change)
           id = "close",
           callback = function()
             UIManager:close(dialog)
+            if on_cancel then on_cancel() end
           end,
         },
         {
@@ -4015,7 +4049,7 @@ function AskGPT:showAddCustomProviderDialog(preset, on_change)
                 text = T(_("Added provider: %1"), name),
                 timeout = 1.5,
               })
-              if on_change then on_change() end
+              if on_change then on_change(result) end
             else
               UIManager:show(Notification:new{
                 text = result,
@@ -4165,6 +4199,14 @@ function AskGPT:showManageCustomProvidersMenu(on_change)
             -- Remove custom models for this provider
             if features.custom_models and features.custom_models[cp.id] then
               features.custom_models[cp.id] = nil
+            end
+            -- Its image model, and the image Provider when it was this one (B845)
+            features["image_gen_model_" .. cp.id] = nil
+            if features.image_gen_provider == cp.id then features.image_gen_provider = "auto" end
+            -- and the prompt writer's own model when it was one of this provider's (B850)
+            if type(features.image_gen_writer_pick) == "table" and features.image_gen_writer_pick.provider == cp.id then
+              features.image_gen_writer_pick = false
+              if features.image_gen_writer_model == "pick" then features.image_gen_writer_model = "chat" end
             end
             -- Remove API key
             if features.api_keys and features.api_keys[cp.id] then
@@ -5321,15 +5363,18 @@ end
 -- reader whose provider needs no key of this kind (the OpenAI Subscription's
 -- sign-in, Ollama, a configuration.lua key) or who already has another key is
 -- adding a provider, not choosing one; re-saving the current provider's own
--- key switches nothing either (the sweep of 2026-11-06).
+-- key switches nothing either (the sweep of 2026-11-06). A key that only
+-- draws pictures (Replicate) never makes its provider the chat provider.
 local function firstKeySwitches(current, provider, current_configured, other_keys)
   return current ~= provider and not current_configured and not other_keys
+    and not require("koassistant.request.model_lists").isImageOnly(provider)
 end
 
 local function hasAnyApiKeys(gui_keys, exclude_provider)
   -- Check GUI keys
   for provider, key in pairs(gui_keys or {}) do
-    if provider ~= exclude_provider and guiKeyCount(key) > 0 then
+    -- a key that only draws pictures is no chat provider in use
+    if provider ~= exclude_provider and guiKeyCount(key) > 0 and not ModelLists.isImageOnly(provider) then
       return true
     end
   end
@@ -5377,6 +5422,26 @@ function AskGPT:buildApiKeysMenu()
       id = provider,
       display_name = self:getProviderDisplayName(provider),
       status = status,
+      is_custom = false,
+    })
+  end
+
+  -- The keys that only draw pictures (Replicate): listed with the others,
+  -- their row saying what the key is for
+  for _i, provider in ipairs(ModelLists.getImageOnlyProviders()) do
+    local key_count = #require("koassistant.api.base").listApiKeys(provider, self.settings)
+    local status = ""
+    if key_count > 1 then
+      status = " [" .. key_count .. " " .. _("keys") .. "]"
+    elseif guiKeyCount(gui_keys[provider]) > 0 then
+      status = " [set]"
+    elseif hasFileApiKey(provider) then
+      status = " (file)"
+    end
+    table.insert(all_providers, {
+      id = provider,
+      display_name = self:getProviderDisplayName(provider),
+      status = " " .. _("(images only)") .. status,
       is_custom = false,
     })
   end
@@ -6302,6 +6367,26 @@ function AskGPT:buildPrimaryLanguageMenu()
   return menu_items
 end
 
+--- The list the Quick Settings Language button opens: the primary language's
+--- choices, led by the switch Answer in the Book's Language. With it on the
+--- button names the book's language while the list ticks the primary, so the
+--- two are read together. Worded as a quick panel words a switch.
+function AskGPT:quickLanguageItems()
+  local self_ref = self
+  local items = self:buildPrimaryLanguageMenu()
+  local on = (self.settings:readSetting("features") or {}).answer_in_book_language == true
+  table.insert(items, 1, {
+    text = T(_("%1: %2"), _("Answer in the Book's Language"), on and _("On") or _("Off")),
+    callback = function()
+      local f = self_ref.settings:readSetting("features") or {}
+      f.answer_in_book_language = not on
+      self_ref.settings:saveSetting("features", f)
+      self_ref.settings:flush()
+    end,
+  })
+  return items
+end
+
 -- Build translation language picker menu
 function AskGPT:buildTranslationLanguageMenu()
   local self_ref = self
@@ -6313,18 +6398,11 @@ function AskGPT:buildTranslationLanguageMenu()
   table.insert(menu_items, {
     text = T(_("Follow Primary (%1)"), getLanguageDisplay(effective_primary)),
     checked_func = function()
+      -- the resolver's own rule: this list is the one control now (the
+      -- Settings switch beside it is gone), so what it ticks is what a
+      -- translation uses
       local f = self_ref.settings:readSetting("features") or {}
-      -- Primary is selected when: toggle is on, OR translation_language is sentinel/nil
-      -- Prioritize the toggle as the source of truth
-      if f.translation_use_primary == true then
-        return true
-      end
-      if f.translation_use_primary == false then
-        return false
-      end
-      -- If toggle never set (nil), check translation_language
-      local trans = f.translation_language
-      return trans == nil or trans == "" or trans == "__PRIMARY__"
+      return require("koassistant.prompts.system_prompts").translationFollowsPrimary(f)
     end,
     radio = true,
     callback = function()
@@ -6353,8 +6431,8 @@ function AskGPT:buildTranslationLanguageMenu()
       text = getLanguageDisplay(lang),
       checked_func = function()
         local f = self_ref.settings:readSetting("features") or {}
-        -- Only checked if toggle is OFF and this language is selected
-        if f.translation_use_primary == true then
+        -- ticked only while translations do not follow the primary language
+        if require("koassistant.prompts.system_prompts").translationFollowsPrimary(f) then
           return false
         end
         return f.translation_language == lang_copy
@@ -6454,6 +6532,169 @@ end
 -- pseudo actions (xray_lookup, image_gen) excluded — they never enter the
 -- chat pipeline, so a minimal-popup registration would be meaningless.
 function AskGPT:buildMinimalPopupActionsMenu()
+  return self:_actionListMenu("minimal_popup_actions")
+end
+
+-- Toggle one action's minimal-popup registration. Shared by the Settings
+-- screen picker above and the QS tile's hold popup below — one persistence
+-- truth for both surfaces.
+function AskGPT:_toggleMinimalPopupAction(action_id)
+  self:_toggleActionList("minimal_popup_actions", action_id)
+end
+
+-- Saved Answers & Anki, Export All Books' Saved Answers for Anki (B788): one
+-- file for every book of KOReader's history, through the Book Hub's own
+-- export (the same folder, the same notices)
+function AskGPT:exportAllForAnki()
+  require("koassistant.books.book_page").exportForAnki({ plugin = self, ui = self.ui, all_books = true })
+end
+
+-- The actions whose answers are saved as a note automatically (Highlight
+-- Settings: Auto-save Answers as Notes; features.auto_note_actions, none
+-- unless ticked). The seam is the dialogs module's showResponseDialog.
+function AskGPT:buildAutoNoteActionsMenu()
+  return self:_actionListMenu("auto_note_actions")
+end
+
+function AskGPT:_toggleAutoNoteAction(action_id)
+  self:_toggleActionList("auto_note_actions", action_id)
+end
+
+-- The actions whose saved answers go into a book's file for Anki (Highlight
+-- Settings: Answers Exported for Anki; features.anki_export_actions, nil =
+-- Constants.DEFAULT_ANKI_EXPORT_ACTIONS; koassistant/chat/anki_export.lua).
+function AskGPT:buildAnkiExportActionsMenu()
+  return self:_actionListMenu("anki_export_actions")
+end
+
+-- That file's columns (B789; features.anki_columns, read through
+-- AnkiExport.columns): which ones are in it, in which order, under which
+-- names. One list for all books, on the list managers' screen.
+function AskGPT:showAnkiColumns(touchmenu_instance)
+  local prompts_manager = PromptsManager:new(self)
+  prompts_manager:showAnkiColumnsManager(function()
+    if touchmenu_instance then touchmenu_instance:updateItems() end
+  end)
+end
+
+-- Translate Settings' door to the same list: Translate's own place on it
+function AskGPT:toggleAutoNoteTranslate(touchmenu_instance)
+  self:_toggleAutoNoteAction("translate")
+  if touchmenu_instance then touchmenu_instance:updateItems() end
+end
+
+-- A tap on a highlighted passage goes through one function of KOReader's
+-- (ReaderHighlight:showHighlightNoteOrDialog: the note in its own window, or
+-- the highlight's menu when there is no note). For a note the plugin wrote,
+-- two things come first (_showKeptNote); anything else, and any failure, is
+-- KOReader's own window, untouched. Installed once per reader.
+function AskGPT:syncKeptNotePopup()
+  local hl = self.ui and self.ui.highlight
+  if not (hl and hl.showHighlightNoteOrDialog) or hl._koassistant_original_showNote then return end
+  hl._koassistant_original_showNote = hl.showHighlightNoteOrDialog
+  local self_ref = self
+  hl.showHighlightNoteOrDialog = function(hl_self, index)
+    local ok, shown = pcall(self_ref._showKeptNote, self_ref, hl_self, index)
+    if not ok then
+      logger.warn("KOAssistant: a kept note's popup failed, KOReader's own window opens:", shown)
+    elseif shown then
+      return
+    end
+    return hl._koassistant_original_showNote(hl_self, index)
+  end
+end
+
+-- The kept passage's note, before KOReader shows it. First the note's format
+-- as KOReader is told it (HighlightNote.keepFormat: Markdown for a note of
+-- the plugin's own answers, kept through what the reader changes in it and
+-- taken back when the note is gone). Then the popup: a note the plugin saved
+-- an answer in, whatever action it came from, opens in the plugin's own
+-- popup, as it is now, the reader's own changes included
+-- (HighlightNote.piecesOf, popupParts; Saved Answers & Anki, Show Saved
+-- Answers in the Minimal Popup). A tap in it opens the note's menu: the
+-- buttons of KOReader's note window (through the note's one writer), that
+-- window itself, and under its title where the answers came from.
+-- @return boolean the popup is shown (false = KOReader's window is to open)
+function AskGPT:_showKeptNote(hl, index)
+  local list = self.ui and self.ui.annotation and self.ui.annotation.annotations
+  local annotation = list and list[index]
+  if not (annotation and annotation.datetime) then return false end
+  local HighlightNote = require("koassistant.chat.highlight_note")
+  local ds = self:_openBookDS()
+  HighlightNote.keepFormat(ds, annotation)
+  if type(annotation.note) ~= "string" or annotation.note == "" then return false end
+  local features = self.settings:readSetting("features") or {}
+  local show = HighlightNote.popupParts(HighlightNote.piecesOf(ds, annotation), features)
+  if not show then return false end
+  -- The highlight's rectangles on this page, as plain copies. A reflowable
+  -- book's are screen coordinates; a PDF's popup stands in the middle of the
+  -- screen, as a new answer's does
+  local boxes
+  if not self.ui.paging and hl.getHighlightVisibleBoxes then
+    local rects = hl:getHighlightVisibleBoxes(index)
+    if rects then
+      boxes = {}
+      for i, r in ipairs(rects) do boxes[i] = { x = r.x, y = r.y, w = r.w, h = r.h } end
+    end
+  end
+  local ui = self.ui
+  -- the highlight where it stands when a row is tapped
+  local function place()
+    for i, item in ipairs(ui.annotation.annotations) do
+      if item == annotation then return i end
+    end
+  end
+  local rows = {
+    { text = _("Edit note"), callback = function() HighlightNote.editExisting(ui, annotation) end },
+    { text = _("Open in KOReader's note window"), callback = function()
+      local i = place()
+      if i then hl._koassistant_original_showNote(hl, i) end
+    end },
+    { text = _("Highlight menu"), callback = function()
+      local i = place()
+      if i then hl:showHighlightDialog(i) end
+    end },
+  }
+  -- KOReader's own dictionary for a highlighted word (or a selection short
+  -- enough to count as one): the popup stays under KOReader's window
+  local native = require("koassistant.ui.chatgptviewer").nativeDictionaryRow(annotation.text, features, ui,
+    { pos0 = annotation.pos0, pos1 = annotation.pos1, text = annotation.text })
+  if native then
+    native.keep = true
+    rows[#rows + 1] = native
+  end
+  rows[#rows + 1] = { separator = true }
+  rows[#rows + 1] = { text = _("Delete note"), callback = function() HighlightNote.deleteNote(ui, annotation, { store = ds }) end }
+  rows[#rows + 1] = { text = _("Delete highlight"), callback = function()
+    HighlightNote.deleteHighlight(ui, annotation, { store = ds })
+  end }
+  return require("koassistant.ui.minimal_popup").showForNote({
+    parts = show,
+    note = annotation.note,
+    features = features,
+    plugin = self,
+    ui = ui,
+    boxes = boxes,
+    info = HighlightNote.sourceText(show),
+    rows = rows,
+  })
+end
+
+-- A list of highlight actions the reader ticks, as a set: the three such
+-- lists share this reader, the picker and the writer below
+function AskGPT:_actionListSet(key)
+  local f = self.settings:readSetting("features") or {}
+  if key == "minimal_popup_actions" then
+    return Constants.resolveMinimalPopupActions(f[key])
+  elseif key == "anki_export_actions" then
+    return Constants.resolveAnkiExportActions(f[key])
+  end
+  return Constants.resolveAutoNoteActions(f[key])
+end
+
+-- The picker: one checkbox per highlight action that goes through the chat
+-- pipeline (the dispatch gates' own rule)
+function AskGPT:_actionListMenu(key)
   local self_ref = self
   local menu_items = {}
   local actions = self.action_service
@@ -6465,12 +6706,11 @@ function AskGPT:buildMinimalPopupActionsMenu()
       table.insert(menu_items, {
         text = action.text or action_id,
         checked_func = function()
-          local f = self_ref.settings:readSetting("features") or {}
-          return Constants.resolveMinimalPopupActions(f.minimal_popup_actions)[action_id] == true
+          return self_ref:_actionListSet(key)[action_id] == true
         end,
         keep_menu_open = true,
         callback = function()
-          self_ref:_toggleMinimalPopupAction(action_id)
+          self_ref:_toggleActionList(key, action_id)
         end,
       })
     end
@@ -6478,12 +6718,8 @@ function AskGPT:buildMinimalPopupActionsMenu()
   return menu_items
 end
 
--- Toggle one action's minimal-popup registration. Shared by the Settings
--- screen picker above and the QS tile's hold popup below — one persistence
--- truth for both surfaces.
-function AskGPT:_toggleMinimalPopupAction(action_id)
-  local f = self.settings:readSetting("features") or {}
-  local set = Constants.resolveMinimalPopupActions(f.minimal_popup_actions)
+function AskGPT:_toggleActionList(key, action_id)
+  local set = self:_actionListSet(key)
   if set[action_id] then
     set[action_id] = nil
   else
@@ -6494,110 +6730,53 @@ function AskGPT:_toggleMinimalPopupAction(action_id)
   local list = {}
   for id in pairs(set) do list[#list + 1] = id end
   table.sort(list)
-  f.minimal_popup_actions = list
+  local f = self.settings:readSetting("features") or {}
+  f[key] = list
   self.settings:saveSetting("features", f)
   self.settings:flush()
   self:updateConfigFromSettings()
 end
 
 -- Minimal Popup quick settings (QS tile hold, maintainer design 2026-08-17):
--- the view mode as one radio row, the shape as a second, then, under a double
--- line, the action registry as tap-to-toggle rows, two per row. Self-rebuilding on every change (fresh marks); Close and
--- tap-outside both return to the caller via on_close.
+-- the view as one row of choices, the shape as a second, the popup's font
+-- size and the saved answers' switch, then, under a double line, the actions
+-- that answer in the popup as tap-to-toggle tiles, two to a row. The first
+-- part is the Settings screen's own rows on the quick panel's engine (B807:
+-- the long-press screens of the Translate and Dictionary tiles are the same
+-- engine); Close and a tap outside both return to the caller via on_close.
 function AskGPT:showMinimalPopupQuickSettings(on_close)
-  local ButtonDialog = require("ui/widget/buttondialog")
   local self_ref = self
   local function dot(active) return active and "\u{25CF} " or "\u{25CB} " end
-  local f = self.settings:readSetting("features") or {}
-  local mode = f.minimal_popup_mode or "short"
-  local style = f.minimal_popup_style == "panel" and "panel" or "box"
-  local set = Constants.resolveMinimalPopupActions(f.minimal_popup_actions)
-
-  local dialog
-  local function reshow()
-    UIManager:close(dialog)
-    self_ref:showMinimalPopupQuickSettings(on_close)
-  end
-  local function setStyle(new_style)
-    return function()
-      local ff = self_ref.settings:readSetting("features") or {}
-      ff.minimal_popup_style = new_style
-      self_ref.settings:saveSetting("features", ff)
-      self_ref.settings:flush()
-      self_ref:updateConfigFromSettings()
-      reshow()
-    end
-  end
-  local function setMode(new_mode)
-    return function()
-      local ff = self_ref.settings:readSetting("features") or {}
-      ff.minimal_popup_mode = new_mode
-      self_ref.settings:saveSetting("features", ff)
-      self_ref.settings:flush()
-      self_ref:updateConfigFromSettings()
-      reshow()
-    end
-  end
-
-  local buttons = {
-    {
-      { text = dot(mode == "off") .. _("Off"), callback = setMode("off") },
-      { text = dot(mode == "short") .. _("When it fits"), callback = setMode("short") },
-      { text = dot(mode == "always") .. _("Always"), callback = setMode("always") },
-    },
-    -- the shape (Settings: Minimal Popup, Popup Style)
-    {
-      { text = dot(style == "box") .. _("Floating box"), callback = setStyle("box") },
-      { text = dot(style == "panel") .. _("Footnote panel"), callback = setStyle("panel") },
-    },
-  }
-
-  -- Registered actions, same eligibility as the Settings screen picker above
-  local actions = self.action_service
-    and self.action_service:getAllActions("highlight", true, true) or {}
-  local action_rows = {}
-  local row = {}
-  for _idx, action in ipairs(actions) do
-    if (action.original_context or action.context) == "highlight" and action.id
-        and not action.local_handler then
-      local action_id = action.id
-      table.insert(row, {
-        text = dot(set[action_id] == true) .. (action.text or action_id),
-        callback = function()
-          self_ref:_toggleMinimalPopupAction(action_id)
-          reshow()
-        end,
-      })
-      if #row == 2 then
-        table.insert(action_rows, row)
-        row = {}
+  return require("koassistant.ui.quick_panel").show(self, "minimal_popup_settings", {
+    on_close = on_close,
+    rows = function(redraw)
+      -- Registered actions, same eligibility as the Settings screen's picker
+      local f = self_ref.settings:readSetting("features") or {}
+      local set = Constants.resolveMinimalPopupActions(f.minimal_popup_actions)
+      local actions = self_ref.action_service
+        and self_ref.action_service:getAllActions("highlight", true, true) or {}
+      local rows, row = {}, {}
+      for _idx, action in ipairs(actions) do
+        if (action.original_context or action.context) == "highlight" and action.id
+            and not action.local_handler then
+          local action_id = action.id
+          table.insert(row, {
+            text = dot(set[action_id] == true) .. (action.text or action_id),
+            callback = function()
+              self_ref:_toggleMinimalPopupAction(action_id)
+              redraw()
+            end,
+          })
+          if #row == 2 then
+            table.insert(rows, row)
+            row = {}
+          end
+        end
       end
-    end
-  end
-  if #row > 0 then table.insert(action_rows, row) end
-  if #action_rows > 0 then
-    -- KOReader's group separator (an empty row, the double line of the hold
-    -- menus): how the popup shows above it, which actions use it below
-    table.insert(buttons, {})
-    for _idx, action_row in ipairs(action_rows) do table.insert(buttons, action_row) end
-  end
-
-  table.insert(buttons, {
-    {
-      text = _("Close"),
-      callback = function()
-        UIManager:close(dialog)
-        if on_close then on_close() end
-      end,
-    },
+      if #row > 0 then table.insert(rows, row) end
+      return rows
+    end,
   })
-
-  dialog = ButtonDialog:new{
-    title = _("Minimal Popup"),
-    buttons = buttons,
-    tap_close_callback = on_close,
-  }
-  UIManager:show(dialog)
 end
 
 -- (buildDictionaryLanguageMenu lives further down, next to the gesture handler
@@ -6760,8 +6939,84 @@ end
 -- reader (e.g. the chat viewer) so book context must NOT be extracted.
 -- `lookup_book`: the originating surface's own book (chat-viewer lookups) —
 -- local X-Ray lookups target it instead of whatever the reader has open.
+--- KOReader's own method under a wrapper the plugin put on one of its objects,
+--- as it is NOW. The install keeps only what stood on the OBJECT itself (a
+--- function another plugin put there before ours; else `true`): a method that
+--- comes from the object's class is looked up at every call, because another
+--- plugin may put its own on the class AFTER our wrapper went in. Plugins
+--- start in name order and ours is early, so for the first book of a session
+--- a kept copy was KOReader's own from before that plugin's patch, and every
+--- fall-through of ours skipped it (reported by another plugin's session, 2026-12-03).
+--- @param obj table the object the wrapper sits on
+--- @param name string the method's name
+--- @param kept any what the install kept
+--- @return function|nil
+function AskGPT.nativeMethod(obj, name, kept)
+  if type(kept) == "function" then return kept end
+  local class = getmetatable(obj)
+  local fn = type(class) == "table" and class[name] or nil
+  return type(fn) == "function" and fn or nil
+end
+
+--- Whose a lookup is (B829): the book its window handed over, else the
+--- nearest window under it that names its owner (a KOReader window opened
+--- from a chat, an X-Ray or a saved result of another book, or from a general
+--- chat, belongs with that window: ChatGPTViewer.ownerUnder), else the open
+--- book.
+--- @param mark string|nil the book a lookup carried (_koassistant_lookup_book)
+--- @param window table|nil the window the lookup's answer is asked from (nil = the window on top)
+--- @return table owner ChatGPTViewer.selectionOwner's ({ book } | { store } | {})
+--- @return string|nil file the book to read (the open book's when nobody says otherwise; nil for a window of no book)
+function AskGPT:_lookupOwner(mark, window)
+  local ChatGPTViewer = require("koassistant.ui.chatgptviewer")
+  local owner = ChatGPTViewer.selectionOwner(mark or ChatGPTViewer.ownerUnder(window))
+  local file = owner.book
+  if not file and not owner.store then
+    file = self.ui and self.ui.document and self.ui.document.file or nil
+  end
+  return owner, file
+end
+
+--- A lookup's run on a word that stands in a window (B857; the maintainer,
+--- 2026-12-08, of the word's sentence for a held word: "yes"): the dictionary
+--- bypass on a word held there, a button of KOReader's dictionary window on a
+--- word looked up from there. The run is told what the window is
+--- (WindowChat.attachToRun, the selection menu's own way), so the dispatch
+--- puts the word's sentence, cut from the WINDOW's text, in the dictionary's
+--- place for context, under Dictionary Settings' Context Mode for the
+--- window's book, asks for that text where it needs the reader's yes and
+--- leaves it out where it may not go. Called on the run's own copy, after
+--- its owner is applied; nothing without a description.
+-- @param window table|nil ChatGPTViewer.windowAt's
+-- @param book string|nil the window's book
+function AskGPT:_attachLookupWindow(dict_config, window, word, action, book)
+  if type(window) ~= "table" then return end
+  local WindowChat = require("koassistant.ui.window_chat")
+  local wc = WindowChat.attachToRun(dict_config, window, word, action, book, self.ui)
+  if not wc then return end
+  local features = dict_config.features
+  -- the dictionary's setting for the window's book (the caller resolved the open book's)
+  features.dictionary_context_mode = wc.dict_mode
+  -- a window that has text around the word has a context to switch on
+  if WindowChat.hasDictionaryContext(wc, features.dictionary_context_chars) then
+    features._original_context = nil
+    features._no_context_available = nil
+  end
+end
+
 function AskGPT:executeDictAction(action, word, dict_popup, non_reader_lookup, lookup_book, run_variant)
   local features = self.settings:readSetting("features") or {}
+  -- Whose this lookup is: a window opened from another book's window (or a
+  -- general chat's) is that window's, with or without a mark of its own
+  local owner, owner_file = self:_lookupOwner(lookup_book, dict_popup)
+  -- What window the looked-up word stands in, where the lookup carried it
+  -- (B857; DictButtons.consumeNonReader moved it onto KOReader's window)
+  local lookup_window = require("koassistant.ui.dict_buttons").lookupWindowFor(
+    type(dict_popup) == "table" and dict_popup._koassistant_lookup_window or nil, word)
+  if owner.book or owner.store then
+    -- (the word then stood in a window, never on the open book's page)
+    non_reader_lookup = true
+  end
 
   -- FIRST: Capture selection_data for "Save to Note" feature (before popup closes)
   -- The popup being open means selected_text still exists
@@ -6839,7 +7094,7 @@ function AskGPT:executeDictAction(action, word, dict_popup, non_reader_lookup, l
     -- Chat-originated lookups carry the chat's own book — it beats whatever
     -- the reader happens to have open (device 2026-08-13: wrong-book lookups)
     Dialogs.executeDirectAction(self.ui, action, word, local_config, self,
-      { document_path = lookup_book, run_variant = run_variant })
+      { document_path = owner.book, run_variant = run_variant })
   else
     -- Ensure network is available (use runWhenConnected to avoid blocking DNS check)
     NetworkMgr:runWhenConnected(function()
@@ -6855,7 +7110,9 @@ function AskGPT:executeDictAction(action, word, dict_popup, non_reader_lookup, l
           interaction_languages = features.interaction_languages,
           user_languages = features.user_languages,
           primary_language = features.primary_language,
-        }, self.ui and self.ui.doc_settings))
+        }, (owner.book and require("koassistant.storage.doc_settings").resolve(owner.book, self.ui))
+          -- (a window of no book follows no book's languages)
+          or (not owner.store and self.ui and self.ui.doc_settings) or nil))
 
       -- Create a shallow copy of configuration to avoid polluting global state
       local dict_config = {}
@@ -6937,6 +7194,16 @@ function AskGPT:executeDictAction(action, word, dict_popup, non_reader_lookup, l
         dict_config.features.vocab_word_auto_added = true
       end
 
+      -- A word looked up from a window of another book than the open one
+      -- (a chat, an X-Ray, a quiz, and any KOReader window opened from
+      -- those) is that book's: its settings, its chat where dictionary
+      -- answers are saved; a general chat's is no book's (B829)
+      if owner.book or owner.store then
+        require("koassistant.ui.chatgptviewer").applySelectionOwner(dict_config, owner)
+      end
+      -- ... and its sentence is that window's (B857)
+      self:_attachLookupWindow(dict_config, lookup_window, word, action, owner_file)
+
       -- Execute the action
       Dialogs.executeDirectAction(
         self.ui,       -- ui
@@ -7010,6 +7277,9 @@ function AskGPT:syncDictButtons()
           ModelSwitch.relabel(self_ref, popup.button_table, spec_id)
         end)
       end
+    elseif act.local_handler == "lookup_chat" then
+      -- The chat button (B842): the input window on the entry shown
+      spec.callback = function(popup) self_ref:chatAboutLookup(popup) end
     else
       spec.callback = function(popup)
         self_ref:executeDictAction(act, popup.word, popup, popup._koassistant_non_reader,
@@ -7030,36 +7300,213 @@ function AskGPT:syncDictButtons()
     end
     dictionary:addToDictButtons(spec)
   end
+
+  -- "+Note" (B790): the definition on screen kept as the note of the looked-up
+  -- word's highlight, through the one note writer. It follows the actions, in
+  -- their rows; shown for a lookup made in the book, and for one made onward
+  -- from such a window (B800).
+  local note_index = #popup_actions + 1
+  dictionary:addToDictButtons({
+    id = DictButtons.specId(note_index, "keep_note"),
+    text = DictButtons.label(_("+Note"), features),
+    font_bold = true,
+    conditional = true,
+    row_group = DictButtons.rowGroup(note_index),
+    show_func = function(popup)
+      -- a passage the plugin sent along with the lookup (KOReader's dictionary
+      -- opened from one of its answers), or the passage of the dictionary
+      -- window the lookup was made in, is taken over by the window here
+      DictButtons.takeKeepSelection(popup, self_ref.ui and self_ref.ui.dictionary,
+        require("ui/widget/dictquicklookup").window_list)
+      return DictButtons.showNoteButton(popup, self_ref.settings:readSetting("features") or {})
+    end,
+    callback = function(popup) self_ref:keepDictionaryDefinition(popup) end,
+  })
 end
 
--- Install new-API (KOReader PR #15184+) dictionary button registration.
--- No-op on older KOReader (the legacy onDictButtonsReady event handles those).
+--- KOReader's lookup window (a dictionary entry, a commentary a plugin shows
+--- there, a Wikipedia article): the input window on the entry it shows, for a
+--- typed question or an action about ALL of it (B842; the maintainer,
+--- 2026-12-05: "what about a chat about this for the whole entry ... we have
+--- no way to chat about the whole entry as it shows"). The chat is the
+--- window's owner's, as a chat about words selected in it is (B829), marked
+--- with the window's kind; nothing is sent to open it.
+-- @param popup KOReader's DictQuickLookup
+function AskGPT:chatAboutLookup(popup)
+  local DictButtons = require("koassistant.ui.dict_buttons")
+  local WindowChat = require("koassistant.ui.window_chat")
+  local ChatGPTViewer = require("koassistant.ui.chatgptviewer")
+  local window = DictButtons.windowOf(popup, WindowChat.htmlText)
+  local text = WindowChat.cleanText(WindowChat.textOf(window))
+  if not text:find("%S") then return end
+  -- the whole of what is shown: nothing was selected, and there is nothing
+  -- more of the window to take along
+  window.text, window.whole = text, true
+  local ReaderUI = require("apps/reader/readerui")
+  local reader_ui = ReaderUI.instance or self.ui
+  local open_path = reader_ui and reader_ui.document and reader_ui.document.file or nil
+  WindowChat.start(text, {
+    ui = reader_ui, plugin = self, configuration = self.configuration,
+    document_path = popup._koassistant_lookup_book or ChatGPTViewer.ownerUnder(popup) or open_path,
+    window = window,
+  })
+end
+
+--- KOReader's dictionary window: the definition on screen, or the part of it
+--- the reader selected, kept as the note of the looked-up word's highlight
+--- (B790). The one note writer does it, so a word keeps one highlight, a
+--- second definition joins the first, and the note is on record as a saved
+--- answer (the popup on a later tap, the file for Anki): a dictionary answer
+--- whose "model" is the dictionary's name. A window opened from inside
+--- another dictionary window keeps its definition on the passage the reader
+--- started from (B800). The entry's headword is recorded, and stands above
+--- the definition where the reader's choice says so (B794).
+-- @param popup KOReader's DictQuickLookup (or a table of its fields: the
+--   Minimal Popup's definition, B832)
+-- @param part string|nil a selection inside the definition (nil = all of it)
+-- @param opts table|nil stay = the definition is in the Minimal Popup, which
+--   stays and shows it kept (no window to close, no notice of the save)
+-- @return boolean, table|nil what HighlightNote.save returned
+function AskGPT:keepDictionaryDefinition(popup, part, opts)
+  local DictButtons = require("koassistant.ui.dict_buttons")
+  local function notify(text)
+    UIManager:show(Notification:new{ text = text, timeout = 2 })
+  end
+  local HighlightNote = require("koassistant.chat.highlight_note")
+  local windows = require("ui/widget/dictquicklookup").window_list
+  -- (a window whose buttons the plugin did not build has not settled its passage yet)
+  DictButtons.takeKeepSelection(popup, nil, windows)
+  local text, from = DictButtons.shownDefinition(popup, require("util").htmlToPlainTextIfHtml)
+  if type(part) == "string" and part:find("%S") then
+    -- the selected words as the entry writes them: a text widget hands a
+    -- selection over as the words it drew, a paragraph break as a space (B847)
+    local WindowChat = require("koassistant.ui.window_chat")
+    text = WindowChat.asWritten(DictButtons.windowOf(popup, WindowChat.htmlText), part)
+  end
+  -- a definition's lines are lines: each a paragraph of the note (a saved
+  -- dictionary answer is drawn as Markdown, where one line break is a space)
+  text = text and HighlightNote.linesAsParagraphs(text) or nil
+  local selection = DictButtons.selectionOf(popup)
+  if not (text and text ~= "" and selection) then
+    notify(_("No definition to save"))
+    return false
+  end
+  -- The headword: on record always; a line of its own above the definition by
+  -- the reader's choice (Dictionary Settings, Headword of a Saved Definition)
+  local headword = DictButtons.headword(from and from.headword)
+  local lead
+  if headword then
+    local features = self.settings:readSetting("features") or {}
+    local dictionary = self.ui and self.ui.dictionary
+    local last = HighlightNote.endsWith(self.ui, selection)
+    local line = DictButtons.headwordLine(headword, selection.text, text, features.dict_note_headword, {
+      fold = require("koassistant.xray.xray_parser").foldCase,
+      clean = dictionary and dictionary.cleanSelection
+        and function(word) return dictionary:cleanSelection(word) end or nil,
+      after = last and last.headword or nil,
+    })
+    line = DictButtons.headwordText(line)
+    if line then
+      text = line .. "\n\n" .. text
+      lead = #line + 2
+    end
+  end
+  local saved = HighlightNote.save(self.ui, selection, text, {
+    kind = "dictionary",
+    action_name = _("KOReader dictionary"),
+    model = from and from.dictionary or nil,
+    provider = "koreader_dictionary",
+    headword = headword,
+    onward = popup._koassistant_keep_onward == true or nil,
+    lead = lead,
+  })
+  if not saved then
+    notify(_("Failed to create highlight"))
+    return false
+  end
+  if opts and opts.stay then return true, saved end
+  -- The windows are done once a definition is kept: the page shows again with
+  -- the word highlighted. KOReader's own Highlight button on one of them would
+  -- make a second highlight at the close: its mark is taken back, on the
+  -- window the lookup started from too.
+  popup.save_highlight = nil
+  for _idx, window in ipairs(type(windows) == "table" and windows or {}) do
+    window.save_highlight = nil
+  end
+  -- (another plugin's lookup card hands its buttons a stand-in for the window:
+  -- a table that is no widget has nothing to close, and KOReader's close
+  -- fails on it; B831)
+  if popup.onHoldClose then
+    popup:onHoldClose()
+  elseif type(popup.handleEvent) == "function" then
+    UIManager:close(popup)
+  end
+  if saved.already then
+    notify(_("Already in this highlight's note"))
+  elseif saved.created then
+    notify(_("Saved as a note"))
+  else
+    notify(_("Added to the highlight's note"))
+  end
+  return true, saved
+end
+
+-- Install new-API (KOReader PR #15184+) dictionary button registration
+-- (older KOReader: the legacy onDictButtonsReady event adds the buttons).
 -- Wraps showDict — the single popup-builder for every lookup — so the button set
 -- is refreshed right before each popup builds. This per-popup refresh is what
 -- keeps reorders and the conditional X-Ray button live without relying on events
 -- (onWordLookedUp is unreliable: VocabBuilder consumes it before us).
+-- The same wrap carries KOReader's dictionaries in the Minimal Popup (B832):
+-- the popup is built where KOReader builds its window, after every patch
+-- another plugin put on showDict (DictPopup.around, B895), on every KOReader
+-- version (the buttons' part only where the new API is).
 function AskGPT:installDictButtonRegistration()
   local dictionary = self.ui and self.ui.dictionary
-  if not dictionary or type(dictionary.addToDictButtons) ~= "function" then
-    return  -- old API: nothing to install (legacy path covers it)
-  end
+  if not dictionary then return end
+  local new_api = type(dictionary.addToDictButtons) == "function"
 
   if not dictionary._koassistant_original_showDict then
-    dictionary._koassistant_original_showDict = dictionary.showDict
+    -- (only a function another plugin put on this object; KOReader's own is
+    -- looked up at each call: AskGPT.nativeMethod)
+    dictionary._koassistant_original_showDict = rawget(dictionary, "showDict") or true
     local self_ref = self
-    dictionary.showDict = function(dict_self, ...)
-      self_ref:syncDictButtons()
-      local result = dictionary._koassistant_original_showDict(dict_self, ...)
-      -- Safety: clear any non-reader flag that no show_func consumed (e.g. when
-      -- our buttons are hidden) so it cannot leak to a later popup.
+    -- What KOReader's window for a lookup needs from the plugin: its buttons
+    -- before it is built; once it is, its passage for a kept definition where
+    -- no button of ours settled it (the dictionary buttons turned off: a
+    -- selected part is still saved by its own switch), and no flag left that
+    -- no show_func consumed (e.g. when our buttons are hidden), so none leaks
+    -- to a later window
+    local function before(_dict_self)
+      if new_api then self_ref:syncDictButtons() end
+    end
+    local function after(dict_self)
+      if new_api and type(dict_self.dict_window) == "table" then
+        require("koassistant.ui.dict_buttons").takeKeepSelection(dict_self.dict_window, dict_self,
+          require("ui/widget/dictquicklookup").window_list)
+      end
       dict_self._koassistant_non_reader_lookup = nil
       dict_self._koassistant_lookup_book = nil
+      dict_self._koassistant_keep_selection = nil
+      dict_self._koassistant_lookup_window = nil
+      dict_self._koassistant_lookup_spot = nil
+    end
+    local hooks = { before = before, after = after }
+    dictionary.showDict = function(dict_self, ...)
+      before(dict_self)
+      local show = AskGPT.nativeMethod(dict_self, "showDict", dictionary._koassistant_original_showDict)
+      if not show then return after(dict_self) end
+      -- the reader's dictionaries in the Minimal Popup, where it takes them:
+      -- in place of the window KOReader builds (the lookup's flags are the
+      -- popup's then, and its window's when a tap inside opens it)
+      local result, popup = require("koassistant.ui.dict_popup").around(self_ref, dict_self, show, hooks, ...)
+      if not popup then after(dict_self) end
       return result
     end
   end
 
   -- Eager initial registration so the very first popup already has buttons.
-  self:syncDictButtons()
+  if new_api then self:syncDictButtons() end
 end
 
 function AskGPT:onDictButtonsReady(dict_popup, dict_buttons)
@@ -7099,6 +7546,14 @@ function AskGPT:onDictButtonsReady(dict_popup, dict_buttons)
     self.ui.dictionary._koassistant_non_reader_lookup = nil  -- Consume flags
     self.ui.dictionary._koassistant_lookup_book = nil
   end
+  -- (what window the word stands in, B857: onto the window, as on the new API)
+  if self.ui and self.ui.dictionary then
+    if dict_popup and dict_popup._koassistant_lookup_window == nil then
+      dict_popup._koassistant_lookup_window = require("koassistant.ui.dict_buttons").lookupWindowFor(
+        self.ui.dictionary._koassistant_lookup_window, word, os.time()) or false
+    end
+    self.ui.dictionary._koassistant_lookup_window = nil
+  end
 
   -- Get configured actions for dictionary popup
   -- Filter out actions requiring open book if no book is open (should always be true for dictionary)
@@ -7124,8 +7579,16 @@ function AskGPT:onDictButtonsReady(dict_popup, dict_buttons)
         end,
       }
     end
+    if action.local_handler == "lookup_chat" then
+      -- The chat button (B842), as on the new API
+      return {
+        text = Constants.koaLabel(ActionService.getActionDisplayText(action, features), "dictionary", features, action),
+        font_bold = true,
+        callback = function() self_ref:chatAboutLookup(dict_popup) end,
+      }
+    end
     return {
-      text = Constants.koaLabel(ActionService.getActionDisplayText(action, features), "dictionary", features),
+      text = Constants.koaLabel(ActionService.getActionDisplayText(action, features), "dictionary", features, action),
       font_bold = true,
       callback = function()
         self_ref:executeDictAction(action, word, dict_popup, non_reader_lookup, lookup_book)
@@ -7137,6 +7600,16 @@ function AskGPT:onDictButtonsReady(dict_popup, dict_buttons)
   local buttons = {}
   for _i, action in ipairs(popup_actions) do
     table.insert(buttons, createActionButton(action))
+  end
+  -- "+Note", as on the new API (B790)
+  require("koassistant.ui.dict_buttons").takeKeepSelection(dict_popup, self.ui and self.ui.dictionary,
+    require("ui/widget/dictquicklookup").window_list)
+  if require("koassistant.ui.dict_buttons").showNoteButton(dict_popup, features) then
+    table.insert(buttons, {
+      text = Constants.koaLabel(_("+Note"), "dictionary", features),
+      font_bold = true,
+      callback = function() self_ref:keepDictionaryDefinition(dict_popup) end,
+    })
   end
   local plugin_rows = require("koassistant.ui.dict_buttons").splitRows(buttons)
 
@@ -7165,6 +7638,48 @@ function AskGPT:showImageGenPromptTemplate()
     text = ImageGenerator.promptTemplateText(features)
         .. "\n\n" .. _("Book title/author and surrounding text are included only when available for the request."),
   })
+end
+
+-- The Provider row's submenu (B851): Follow main provider, the image
+-- providers, the reader's custom providers that could draw, then Another
+-- provider…, over every other provider they have set up. One builder with the
+-- picture popup's Provider button (ImageOptions.providerItems). after (the
+-- popup): run when a box the list opened closes. No argument needed and no
+-- side effect: the menu search calls it.
+function AskGPT:imageProviderItems(after)
+  return require("koassistant.images.image_options").providerItems(self,
+      type(after) == "function" and after or nil)
+end
+
+-- The Other provider model row's submenu (B845, B851): Server default or
+-- a typed model ID, for the open provider picked as the image provider (a
+-- custom one, or another of the reader's; nothing for any other Provider).
+-- after (the picture popup): run when the ID's box closes. No argument needed
+-- and no side effect: the menu search calls it.
+function AskGPT:customImageModelItems(after)
+  local features = self.settings:readSetting("features") or {}
+  local pick = features.image_gen_provider
+  if type(pick) ~= "string"
+      or not require("koassistant.images.image_generator").openEndpoint(pick, features) then
+    return {}
+  end
+  return require("koassistant.images.image_options").customModelItems(self, pick, after)
+end
+
+-- The Replicate image model row's submenu: Default, the listed models, then
+-- a model ID typed as owner/name. after (the picture popup): run when the
+-- ID's box closes. No side effect: the menu search calls it.
+function AskGPT:replicateImageModelItems(after)
+  return require("koassistant.images.image_options").replicateModelItems(self, after)
+end
+
+-- The Prompt writer row's submenu (B850): the chat model, the fast model, or a
+-- model of its own from the usual model list. One builder with the picture
+-- popup's Prompt list. No argument needed and no side effect: the menu search
+-- calls it.
+function AskGPT:imageWriterModelItems(after)
+  return require("koassistant.images.image_options").writerModelItems(self,
+      type(after) == "function" and after or nil)
 end
 
 -- The OpenRouter image model row's submenu (image round S3): Default, the
@@ -7270,38 +7785,16 @@ function AskGPT:imageStyleItems(after)
     keep_menu_open = true,
     opens_dialog = true,
     callback = function(touchmenu_instance)
-      local InputDialog = require("ui/widget/inputdialog")
-      local dialog
-      dialog = InputDialog:new{
-        title = _("Custom style"),
-        description = _("How the pictures should look, in your words (for example: a 1920s travel poster)."),
-        input = features().image_gen_style_custom or "",
-        buttons = {{
-          {
-            text = _("Cancel"),
-            id = "close",
-            callback = function()
-              UIManager:close(dialog)
-              if after then after() end
-            end,
-          },
-          {
-            text = _("Save"),
-            is_enter_default = true,
-            callback = function()
-              local text = (dialog:getInputText() or ""):gsub("%s+", " "):match("^%s*(.-)%s*$")
-              UIManager:close(dialog)
-              if text ~= "" then
-                save("custom", text)
-                if touchmenu_instance and touchmenu_instance.updateItems then touchmenu_instance:updateItems() end
-              end
-              if after then after() end
-            end,
-          },
-        }},
-      }
-      UIManager:show(dialog)
-      dialog:onShowKeyboard()
+      -- the box is the picture popup's and the per-book picker's too
+      require("koassistant.images.image_options").askStyle({
+        current = features().image_gen_style_custom,
+        on_cancel = function() if after then after() end end,
+        on_save = function(text)
+          save("custom", text)
+          if touchmenu_instance and touchmenu_instance.updateItems then touchmenu_instance:updateItems() end
+          if after then after() end
+        end,
+      })
     end,
   }
   return items
@@ -7765,7 +8258,9 @@ function AskGPT:_buildLaunchChatCallback(artifact_file, artifact_book_title, art
   if not artifact_file then return nil end
   local self_ref = self
   -- run_variant: a pick from the chat input's long-press on Send (B345 step 3)
-  return function(user_question, run_variant)
+  -- hooks: { proceed = closes what the caller kept open, run once every
+  -- question is answered and before the request; cancelled = after a Cancel }
+  return function(user_question, run_variant, hooks)
     self_ref:updateConfigFromSettings()
 
     -- Build a fresh config copy for the chat (book context)
@@ -7785,7 +8280,16 @@ function AskGPT:_buildLaunchChatCallback(artifact_file, artifact_book_title, art
     }
     config_copy.features.book_metadata = book_metadata
 
-    Dialogs.launchArtifactChat(user_question, artifact_content or "", artifact_type_name or _("Artifact"), self_ref.ui, config_copy, self_ref, book_metadata, opts)
+    -- this launch's own options: what a question marks as asked is this
+    -- try's, never the next one's from the same window (a Cancel leaves the
+    -- window open since B839)
+    local call_opts = {}
+    for k, v in pairs(opts or {}) do call_opts[k] = v end
+    call_opts.notebook_asked, call_opts.stamps_asked = nil, nil
+    if type(hooks) == "table" then
+      call_opts.before_send, call_opts.on_cancel = hooks.proceed, hooks.cancelled
+    end
+    Dialogs.launchArtifactChat(user_question, artifact_content or "", artifact_type_name or _("Artifact"), self_ref.ui, config_copy, self_ref, book_metadata, call_opts)
   end
 end
 
@@ -8002,6 +8506,9 @@ function AskGPT:_installGroupSeedingHooks()
   -- the underlines at once, not at the next page turn
   ActionCache.on_xray_edited = function(file)
     self_ref:_refreshMarksSoon(file)
+    -- a book that showed an imported story guide (B840) may no longer show it
+    -- (its views deleted from another screen): asked again when next needed
+    require("koassistant.xray.story_guide_import").changed(file)
   end
 end
 
@@ -8322,6 +8829,24 @@ end
 function AskGPT:showCacheViewer(cache_info)
   local ChatGPTViewer = require("koassistant.ui.chatgptviewer")
   local ActionCache = require("koassistant.artifacts.action_cache")
+
+  -- An imported story guide (B840) is shown as its reader's place and
+  -- settings are NOW: brought there before it is looked at, and the view read
+  -- again (a caller may hold the one from before a setting changed, and the
+  -- guide's own step comes seconds after a page turn)
+  if cache_info.key == "_xray_cache" and not cache_info.checkpoint
+      and ActionCache.isStoryGuide(cache_info.data) then
+    local sg_file = cache_info.file or (self.ui and self.ui.document and self.ui.document.file)
+    require("koassistant.xray.story_guide_import").settle(self, sg_file)
+    local fresh = sg_file and ActionCache.getXrayCache(sg_file)
+    if fresh and fresh.result and ActionCache.isStoryGuide(fresh)
+        and fresh.timestamp ~= cache_info.data.timestamp then
+      local again = {}
+      for k, v in pairs(cache_info) do again[k] = v end
+      again.data = fresh
+      cache_info = again
+    end
+  end
 
   -- Get book metadata: prefer explicit (artifact browser may show a different book)
   -- Fall back to open book's merged props (includes user edits from Book Info dialog)
@@ -10318,6 +10843,21 @@ function AskGPT:_showXrayScopePopup(action, action_id, on_update, cached_entry, 
   local ButtonDialog = require("ui/widget/buttondialog")
   local self_ref = self
 
+  -- A book that shows an imported story guide (B840) has a short menu of its
+  -- own: no row below (update, rebuild, versions, merges) is for a guide,
+  -- which no model built and none may write over
+  if require("koassistant.artifacts.action_cache").isStoryGuide(cached_entry) then
+    local sg_file = (opts and opts.file)
+        or (self.ui and self.ui.document and self.ui.document.file)
+    if sg_file then
+      -- (the guide is opened from the book's files as they are at the tap:
+      -- cached_entry may be the view from before a setting changed)
+      return require("koassistant.xray.story_guide_ui").menu(self, sg_file, {
+        book_title = opts and opts.book_title, book_author = opts and opts.book_author,
+      })
+    end
+  end
+
   -- Get current reading progress
   local current_progress
   if self.ui and self.ui.document then
@@ -10382,6 +10922,13 @@ function AskGPT:_showXrayScopePopup(action, action_id, on_update, cached_entry, 
     -- and the open document only when it is that book
     local sx_file = (opts and opts.file)
         or (self.ui and self.ui.document and self.ui.document.file)
+    -- A ready-made story guide in place of an X-Ray of the reader's own (B840):
+    -- the open book only (its pages are read), and only a book without one
+    do
+      local sg_row = sx_file and require("koassistant.xray.story_guide_ui").importRow(self, sx_file,
+        function() UIManager:close(dialog) end)
+      if sg_row then table.insert(buttons, sg_row) end
+    end
     local nc_sec_rows, nc_ver_rows = {}, {}
     local nc_sx_count = 0
     if sx_file then
@@ -14082,7 +14629,7 @@ function AskGPT:_showXrayLadderRungOptions(rung, opts)
               -- without this line the install reads as "checkpoints keep
               -- installing as I reach them"
               title = spoiler_confirm
-                and T(_("Install the checkpoint from %1? It reaches past your reading position (%2%), so its entries may mention people and events you have not reached yet. Your current version stays in the version list. Free checkpoint swaps pause until you read past it; the X-Ray popup offers a switch back to your position."),
+                and T(_("Install the checkpoint from %1? It covers the book further than you have read (%2%), so its entries may mention people and events you have not reached yet.\n\nThe X-Ray then stays on this version until you have read that far. Your current version is kept, and the X-Ray popup can switch back to it."),
                   label, math.floor(pos * 100 + 0.5))
                 or generic_title,
               buttons = {
@@ -14908,6 +15455,11 @@ end
 function AskGPT:onPageUpdate(pageno)
   self:_quizOnPageUpdate(pageno)
   self:_xrayAutoOnPageUpdate(pageno)
+  -- an imported story guide follows the reader by its own chapter ends (B840)
+  require("koassistant.xray.story_guide_import").onPage(self, pageno)
+  -- a selection kept marked for an answer does not outlive its page (the net
+  -- under a run that ended where nothing took the mark off; a no-op otherwise)
+  require("koassistant.ui.selection_mark").onPage(pageno)
   -- Ambient X-Ray marks (slice 2): scanning INSIDE the dispatch lets the
   -- marks ride the page's own repaint — no extra e-ink refresh. Nil state
   -- short-circuits when marking is off.
@@ -15002,8 +15554,10 @@ function AskGPT:_refreshXrayAutoState()
     state.never_built = not (entry and entry.result and not entry.intro)
     if entry and entry.result and not entry.intro then
       if entry.full_document or entry.source_mode == "ai_knowledge"
+          or ActionCache.isStoryGuide(entry)
           or not XrayParser.isJSON(entry.result) then
-        -- Different lineage: automation never builds over or beside it
+        -- Different lineage: automation never builds over or beside it (an
+        -- imported story guide is no model's work and takes no update, B840)
         state.lineage_blocked = true
       else
         state.live_progress = tonumber(entry.progress_decimal)
@@ -15038,14 +15592,16 @@ function AskGPT:_refreshXrayAutoState()
         -- Build-from-nothing: no live X-Ray yet — the first promotion INSTALLS the
         -- position rung. (A deleted X-Ray can't reach here: delete clears the ladder.)
         state.live_progress = 0
-      elseif not live.full_document and live.source_mode ~= "ai_knowledge" then
+      elseif not live.full_document and live.source_mode ~= "ai_knowledge"
+          and not ActionCache.isStoryGuide(live) then
         state.live_progress = tonumber(live.progress_decimal)
         -- 50(f): FULL-posture ahead install stamp — the pre-filter's revert
         -- trigger reads it when spoiler protection comes back on
         state.live_posture_promoted = live.posture_promoted or nil
       end
-      -- Different-lineage live entry (complete-track / AI-knowledge): live_progress
-      -- stays nil → the pre-filter never schedules a promotion over it
+      -- Different-lineage live entry (complete-track / AI-knowledge / an imported
+      -- story guide, whose one rung is its own): live_progress stays nil → the
+      -- pre-filter never schedules a promotion over it
     end
   end
   -- Round 21/22: any built NON-intro checkpoint counts as "built" for the
@@ -15600,6 +16156,14 @@ end
 --- than reading — see the cap note in the fire); manual and post-build calls
 --- are not.
 function AskGPT:_scheduleXrayLadderPromotion()
+  -- A book that shows an imported story guide (B840) has no checkpoint to
+  -- install: its guide is brought to the reader's place and settings at once
+  -- (whoever calls this just changed a setting that decides what is shown)
+  local StoryGuideImport = require("koassistant.xray.story_guide_import")
+  if StoryGuideImport.active(self) then
+    StoryGuideImport.settle(self)
+    return
+  end
   if self._xray_ladder_promo_pending then return end
   local self_ref = self
   local fire = function()
@@ -15631,11 +16195,23 @@ function AskGPT:_fireXrayLadderPromotion(opts)
   if (XrayAuto.chainBusy() and not (opts and opts.mid_build)) or XrayAuto.isInFlight() then return false end
   local file = self.ui.document.file
   local ActionCache = require("koassistant.artifacts.action_cache")
+  -- A book that shows an imported story guide (B840) is brought along by the
+  -- guide's own step, which holds the same rule for a jump: asked here, the
+  -- guide is what answers
+  local StoryGuideImport = require("koassistant.xray.story_guide_import")
+  if StoryGuideImport.active(self) then
+    local manual = opts and opts.manual or nil
+    return StoryGuideImport.follow(self, { capped = not manual, manual = manual }) == true
+  end
   local ladder = ActionCache.getXrayLadder(file)
   if #ladder == 0 then return false end
+  -- a story guide's one rung is its own to install, at its chapter's end exactly
+  if ActionCache.isStoryGuide(ladder[1]) then return false end
   local live = ActionCache.getXrayCache(file)
-  if live and live.result and (live.full_document or live.source_mode == "ai_knowledge") then
-    -- Different lineage — never promote over it. (No live entry at all is FINE:
+  if live and live.result and (live.full_document or live.source_mode == "ai_knowledge"
+      or ActionCache.isStoryGuide(live)) then
+    -- Different lineage — never promote over it; a story guide follows the
+    -- reader by its own step (story_guide_import.lua). (No live entry at all is FINE:
     -- that's the build-from-nothing case, and the first promotion installs the
     -- position rung; a deleted X-Ray can't reach here since delete clears the ladder.)
     self:_refreshXrayAutoState()
@@ -15987,8 +16563,12 @@ function AskGPT:_installAheadXrayRung(opts)
   local ConfirmBox = require("ui/widget/confirmbox")
   UIManager:show(ConfirmBox:new{
     -- The version card's ahead wording (device round 2026-08-05): name what
-    -- happens NEXT — free position swaps pause until the reader passes it
-    text = T(_("Install the checkpoint to %1%? It reaches past your reading position (%2%), so its entries may mention people and events you have not reached yet. Your current version stays in the version list. Free checkpoint swaps pause until you read past it; the X-Ray popup offers a switch back to your position."),
+    -- happens NEXT. While a version from further on is installed the X-Ray
+    -- no longer changes by itself as the reader goes on, until they reach
+    -- it. Said in those words (B870; the maintainer, 2026-12-08, of "Free
+    -- checkpoint swaps pause until you read past it": "who is supposed to
+    -- understand this").
+    text = T(_("Install the checkpoint to %1%? It covers the book further than you have read (%2%), so its entries may mention people and events you have not reached yet.\n\nThe X-Ray then stays on this version until you have read that far. Your current version is kept, and the X-Ray popup can switch back to it."),
       math.floor(p * 100 + 0.5), math.floor(decimal * 100 + 0.5)),
     ok_text = _("Install"),
     ok_callback = doInstall,
@@ -17836,7 +18416,11 @@ end
 
 --- Open KOAssistant settings via menu traversal
 --- Opens the main menu at the Tools tab and selects KOAssistant
-function AskGPT:onKOAssistantSettings()
+-- @param open_id string|nil a top-level screen's id in the schema
+--   ("translate_settings"): the window opens on that screen (a quick panel's
+--   All Settings… row, B807). Anything else (a gesture's event passes nothing)
+--   opens it at the top.
+function AskGPT:onKOAssistantSettings(open_id)
   -- Standalone settings menu built directly from our schema. The previous
   -- implementation crawled KOReader's main menu (hardcoded tab index + 0.2s timer +
   -- text match on private internals), which silently no-opped with user menu_order
@@ -17844,7 +18428,15 @@ function AskGPT:onKOAssistantSettings()
   self:ensureInitialized()
   local TouchMenu = require("ui/widget/touchmenu")
   local CenterContainer = require("ui/widget/container/centercontainer")
-  local items = SettingsManager:generateMenuFromSchema(self, SettingsSchema)
+  -- (generateMenuFromSchema's own loop, with the screen to open kept)
+  local items, open_item = {}, nil
+  for _idx, item in ipairs(SettingsSchema.items) do
+    local menu_item = SettingsManager:createMenuItem(self, item, SettingsSchema)
+    if menu_item then
+      table.insert(items, menu_item)
+      if type(open_id) == "string" and item.id == open_id then open_item = menu_item end
+    end
+  end
   items.icon = "appbar.settings"  -- TouchMenu builds its icon bar from each tab's .icon
   local menu_container = CenterContainer:new{
     covers_header = true,
@@ -17861,7 +18453,26 @@ function AskGPT:onKOAssistantSettings()
   end
   menu_container[1] = main_menu
   UIManager:show(menu_container)
+  -- on the asked screen: the row tapped as a reader taps it
+  if open_item and main_menu.onMenuSelect then
+    main_menu:onMenuSelect(open_item)
+  end
   return true
+end
+
+-- Settings → Search Settings (B793): KOReader's own menu search, on the menu
+-- the row is shown in. KOReader's search walks every table of that menu, the
+-- lists a row builds when asked included: the plugin's rows alone in the
+-- window above, KOReader's whole menu under Tools.
+function AskGPT:searchSettings(touchmenu_instance)
+  if touchmenu_instance and touchmenu_instance.onShowMenuSearch then
+    touchmenu_instance:onShowMenuSearch()
+  else
+    UIManager:show(InfoMessage:new{
+      text = _("Searching the menus needs a newer KOReader."),
+      timeout = 4,
+    })
+  end
 end
 
 --- Helper: Show a settings popup from menu items
@@ -18969,16 +19580,17 @@ function AskGPT:onKOAssistantAISettings(on_close_callback)
       -- QS tile (maintainer 2026-08-17): tap = ON/OFF toggle, hold = view mode
       -- + action picker. Label is plain ON/OFF; which on-state is active
       -- (when-it-fits vs always) lives in the hold popup.
-      local mode = features.minimal_popup_mode or "short"
+      local mode = Constants.minimalPopupMode(features)
       local label = (mode == "off") and _("Off") or _("On")
       return E("\u{1F4AD}", T(_("Minimal Popup: %1"), label))
     end)(),
     callback = function()
       local f = self_ref.settings:readSetting("features") or {}
-      local mode = f.minimal_popup_mode or "short"
+      local mode = Constants.minimalPopupMode(f)
       if mode == "off" then
-        -- Restore the remembered on-state (a user on "always" round-trips)
-        f.minimal_popup_mode = f._minimal_popup_prev_mode or "short"
+        -- Restore the remembered on-state (a reader on "When it fits"
+        -- round-trips); with none remembered, the default view
+        f.minimal_popup_mode = f._minimal_popup_prev_mode or Constants.DEFAULT_MINIMAL_POPUP_MODE
       else
         f._minimal_popup_prev_mode = mode
         f.minimal_popup_mode = "off"
@@ -19063,15 +19675,47 @@ function AskGPT:onKOAssistantAISettings(on_close_callback)
     })
   end or nil
   local BookSettingsQS = require("koassistant.books.book_settings")
+  -- A hold on the Translate and the Dictionary tile (B807): that feature's
+  -- settings as a quick panel, the Settings screen's own rows. With a book
+  -- open its last row leads to the book's own languages and translator,
+  -- which is where a hold on these tiles used to go.
+  local function holdPanel(screen_id)
+    return function()
+      opening_subdialog = true
+      UIManager:close(dialog)
+      require("koassistant.ui.quick_panel").show(self_ref, screen_id, {
+        on_close = reopenQuickSettings,
+        -- with a book open: the book's own languages and translator, the
+        -- last row of the panel's language group
+        rows = has_document and function(redraw, close)
+          return { { group = 1, { text = _("This Book's Languages…"), callback = function()
+            close()
+            BookSettingsQS.showLanguageConfig({
+              plugin = self_ref, ui = self_ref.ui,
+              on_close = redraw,
+            })
+          end } } }
+        end or nil,
+      })
+    end
+  end
 
   local resp_ov = bookLangOverride(BookSettingsQS.KEY_RESPONSE_LANG)
+  -- With Answer in the Book's Language on, the open book in one of Your Languages
+  -- is answered in its own language: the button names it, as the book's
+  -- Languages screen does
+  if not resp_ov and qs_ds and features.answer_in_book_language == true then
+    resp_ov = BookSettingsQS.responseLanguageFor(nil, true, function()
+      return BookSettingsQS.bookLanguage(qs_ds, nil, self_ref.ui)
+    end, features.interaction_languages or features.user_languages)
+  end
   button_defs["language"] = {
     text = E("\u{1F30D}", T(_("Language: %1"),
       resp_ov and (getLanguageDisplay(resp_ov) .. _(" (book)")) or lang_display)),
     callback = function()
       opening_subdialog = true
       UIManager:close(dialog)
-      local menu_items = self_ref:buildPrimaryLanguageMenu()
+      local menu_items = self_ref:quickLanguageItems()
       self_ref:showQuickSettingsPopup(_("Primary Language"), menu_items, true, reopenQuickSettings)
     end,
     hold_callback = holdLanguageConfig,
@@ -19087,7 +19731,7 @@ function AskGPT:onKOAssistantAISettings(on_close_callback)
       local menu_items = self_ref:buildTranslationLanguageMenu()
       self_ref:showQuickSettingsPopup(_("Translation Language"), menu_items, true, reopenQuickSettings)
     end,
-    hold_callback = holdLanguageConfig,
+    hold_callback = holdPanel("translate_settings"),
   }
 
   local dict_ov = bookLangOverride(BookSettingsQS.KEY_DICTIONARY_LANG)
@@ -19100,12 +19744,14 @@ function AskGPT:onKOAssistantAISettings(on_close_callback)
       local menu_items = self_ref:buildDictionaryLanguageMenu()
       self_ref:showQuickSettingsPopup(_("Dictionary Language"), menu_items, true, reopenQuickSettings)
     end,
-    hold_callback = holdLanguageConfig,
+    hold_callback = holdPanel("dictionary_settings"),
   }
 
   -- ⏩ = the bypass class icon; ⚡ is reserved for Quick Answer (A7b de-collision)
   button_defs["h_bypass"] = {
-    text = E("\u{23E9}", highlight_bypass and _("H.Bypass: ON") or _("H.Bypass: OFF")),
+    -- on while KOReader's Long-press action is "Do nothing": the tile says so (B792, B799)
+    text = E("\u{23E9}", not highlight_bypass and _("H.Bypass: OFF")
+      or (self:_longPressBlocks("highlight") and _("H.Bypass: ON (not running)") or _("H.Bypass: ON"))),
     callback = function()
       local f = self_ref.settings:readSetting("features") or {}
       f.highlight_bypass_enabled = not f.highlight_bypass_enabled
@@ -19114,7 +19760,11 @@ function AskGPT:onKOAssistantAISettings(on_close_callback)
       self_ref:syncHighlightBypass()
       opening_subdialog = true
       UIManager:close(dialog)
-      reopenQuickSettings()
+      if f.highlight_bypass_enabled then
+        self_ref:warnIfLongPressBlocks("highlight", reopenQuickSettings)
+      else
+        reopenQuickSettings()
+      end
     end,
     hold_callback = function()
       opening_subdialog = true
@@ -19124,7 +19774,8 @@ function AskGPT:onKOAssistantAISettings(on_close_callback)
   }
 
   button_defs["d_bypass"] = {
-    text = E("\u{23E9}", dict_bypass and _("D.Bypass: ON") or _("D.Bypass: OFF")),
+    text = E("\u{23E9}", not dict_bypass and _("D.Bypass: OFF")
+      or (self:_longPressBlocks("dictionary") and _("D.Bypass: ON (not running)") or _("D.Bypass: ON"))),
     callback = function()
       local f = self_ref.settings:readSetting("features") or {}
       f.dictionary_bypass_enabled = not f.dictionary_bypass_enabled
@@ -19133,7 +19784,11 @@ function AskGPT:onKOAssistantAISettings(on_close_callback)
       self_ref:syncDictionaryBypass()
       opening_subdialog = true
       UIManager:close(dialog)
-      reopenQuickSettings()
+      if f.dictionary_bypass_enabled then
+        self_ref:warnIfLongPressBlocks("dictionary", reopenQuickSettings)
+      else
+        reopenQuickSettings()
+      end
     end,
     hold_callback = function()
       opening_subdialog = true
@@ -19331,6 +19986,10 @@ function AskGPT:onKOAssistantAISettings(on_close_callback)
             UIManager:close(dialog)
             reopenQuickSettings()
           end }},
+          -- what a tap and a hold do here, in a few sentences (B808)
+          require("koassistant.ui.quick_panel").helpRow("settings", function()
+            UIManager:close(qs_gear_dialog)
+          end),
         },
       }
       UIManager:show(qs_gear_dialog)
@@ -19535,6 +20194,10 @@ function AskGPT:onKOAssistantQuickActions()
             UIManager:close(dialog)
             self_ref:onKOAssistantQuickActions()
           end }},
+          -- what a tap and a hold do here, in a few sentences (B808)
+          require("koassistant.ui.quick_panel").helpRow("actions", function()
+            UIManager:close(chooser_dialog)
+          end),
         },
       }
       UIManager:show(chooser_dialog)
@@ -19678,6 +20341,48 @@ function AskGPT:onKOAssistantDictionaryPopupManager()
   return true
 end
 
+-- The switches that take a long-press over ("highlight" = the highlight
+-- bypass, "dictionary" = the dictionary bypass, "short" = Short Selections as
+-- a Word) run whatever KOReader's Long-press action is, with one exception:
+-- "Do nothing", under which no long-press starts a selection (B792, B799,
+-- koassistant/core/long_press.lua).
+-- @return table|nil why the switch cannot run now, nil when it can
+function AskGPT:_longPressBlocks(kind)
+  local LongPress = require("koassistant.core.long_press")
+  return LongPress.blocked(kind, LongPress.read(G_reader_settings))
+end
+
+-- One of those switches was turned on: when KOReader's own setting keeps it
+-- from running, say which setting and offer the one tap that changes it.
+-- Nothing of KOReader's is changed without that tap. `after` runs once the
+-- reader has answered (either way, a tap outside included), or at once when
+-- the switch can run.
+-- @return boolean whether the notice was shown
+function AskGPT:warnIfLongPressBlocks(kind, after)
+  local block = self:_longPressBlocks(kind)
+  if not block then
+    if after then after() end
+    return false
+  end
+  local LongPress = require("koassistant.core.long_press")
+  local ConfirmBox = require("ui/widget/confirmbox")
+  UIManager:show(ConfirmBox:new{
+    text = LongPress.notice(kind, block),
+    ok_text = _("Change It"),
+    cancel_text = _("Leave It"),
+    ok_callback = function()
+      local ok_ui, ReaderUI = pcall(require, "apps/reader/readerui")
+      local reader = ok_ui and ReaderUI and ReaderUI.instance
+      LongPress.apply(block.fix, G_reader_settings, reader and reader.view or nil)
+      if after then after() end
+    end,
+    cancel_callback = function()
+      if after then after() end
+    end,
+  })
+  return true
+end
+
 -- Toggle Dictionary Bypass gesture handler
 function AskGPT:onKOAssistantToggleDictionaryBypass()
   local features = self.settings:readSetting("features") or {}
@@ -19689,6 +20394,8 @@ function AskGPT:onKOAssistantToggleDictionaryBypass()
   -- Re-sync the bypass
   self:syncDictionaryBypass()
 
+  -- turned on while KOReader's Long-press action is "Do nothing": the notice says so
+  if features.dictionary_bypass_enabled and self:warnIfLongPressBlocks("dictionary") then return true end
   UIManager:show(Notification:new{
     text = features.dictionary_bypass_enabled and _("Dictionary bypass: ON") or _("Dictionary bypass: OFF"),
     timeout = 1.5,
@@ -19703,6 +20410,7 @@ function AskGPT:onKOAssistantToggleHighlightBypass()
   self.settings:saveSetting("features", features)
   self.settings:flush()
 
+  if features.highlight_bypass_enabled and self:warnIfLongPressBlocks("highlight") then return true end
   UIManager:show(Notification:new{
     text = features.highlight_bypass_enabled and _("Highlight bypass: ON") or _("Highlight bypass: OFF"),
     timeout = 1.5,
@@ -19917,7 +20625,18 @@ function AskGPT:onKOAssistantTranslatePage()
   return true
 end
 
-function AskGPT:translateCurrentPage()
+--- The reader's Translate: the edited copy (a model, a temperature or a
+--- behavior set in the action's editor), as the highlight menu and the bypass
+--- run it; the shipped definition only where the service has none (B438).
+function AskGPT:_translateAction()
+  local Actions = require("koassistant.prompts.actions")
+  return (self.action_service and self.action_service:getAction("highlight", "translate"))
+    or (Actions.special and Actions.special.translate)
+end
+
+-- @param run_variant table|nil a run option for this one translation (a
+--   take-over of KOReader's own Translate current page: its engine)
+function AskGPT:translateCurrentPage(run_variant)
   if not self.ui or not self.ui.document then
     UIManager:show(InfoMessage:new{
       text = _("No document open"),
@@ -19939,9 +20658,9 @@ function AskGPT:translateCurrentPage()
     return
   end
 
-  -- Get translate action
-  local Actions = require("koassistant.prompts.actions")
-  local translate_action = Actions.special and Actions.special.translate
+  -- The reader's own Translate (the page ran the shipped one whatever the
+  -- reader had changed, B438)
+  local translate_action = self:_translateAction()
   if not translate_action then
     UIManager:show(InfoMessage:new{
       text = _("Translate action not found"),
@@ -19981,28 +20700,49 @@ function AskGPT:translateCurrentPage()
   -- Same hygiene for the surrounding-context window: no selection here, and the
   -- features copy above could carry a stale one from an earlier highlight
   config_copy.features._selection_context_window = nil
+  -- A run option for this one page: the question below names who translates
+  -- by it, and the run carries it
+  config_copy.features._run_variant = run_variant
 
   -- The current page is the text around what you tap (the eighth kind, ruled
-  -- 2026-10-14): asked on Ask, refused on Never, for the provider the
-  -- translation goes to, before anything is sent
+  -- 2026-10-14): asked on Ask, refused on Never, for whoever the translation
+  -- goes to, before anything is sent
   local self_ref = self
-  require("koassistant.ui.data_access").withAccess(self, translate_action, {
-    features = config_copy.features,
-    provider = Dialogs.effectiveDispatchProvider(config_copy.features, translate_action, config_copy.provider),
-    path = self.ui.document.file, ui = self.ui,
-    kinds = { "nearby_text" },
-    amounts = { nearby_text = _("the text of your current page") },
-    action_name = _("Translate Page"),
-  }, function()
+  self:_withPageAccess(translate_action, config_copy.features, config_copy.provider, function()
     logger.dbg("KOAssistant: translateCurrentPage calling executeDirectAction with page_text:", page_text and #page_text or "nil/empty")
     Dialogs.executeDirectAction(
       self_ref.ui,
       translate_action,
       page_text,
       config_copy,
-      self_ref
+      self_ref,
+      run_variant and { run_variant = run_variant } or nil
     )
   end)
+end
+
+--- The question before a page's text goes out to be translated, for whoever
+--- translates it: the AI provider, or Google when KOReader's translator does
+--- (B785: the dial's own resolver, a run's pick included). One copy for
+--- Translate Page and for a machine translation of a page done again by the
+--- model, whose question names another recipient than the first one's.
+-- @param features table the run's features (its _run_variant, if any, is read)
+-- @param run function called once the page's text may go
+function AskGPT:_withPageAccess(translate_action, features, provider, run)
+  local file = self.ui and self.ui.document and self.ui.document.file
+  local machine = require("koassistant.books.book_settings").resolveTranslateEngine(
+    self._openBookDS and self:_openBookDS() or nil, features) == "machine"
+  local MachineTranslate = require("koassistant.request.machine_translate")
+  require("koassistant.ui.data_access").withAccess(self, translate_action, {
+    features = features,
+    provider = machine and MachineTranslate.PROVIDER
+      or Dialogs.effectiveDispatchProvider(features, translate_action, provider),
+    provider_name = machine and MachineTranslate.LABEL or nil,
+    path = file, ui = self.ui,
+    kinds = { "nearby_text" },
+    amounts = { nearby_text = _("the text of your current page") },
+    action_name = _("Translate Page"),
+  }, run)
 end
 
 -- Change Dictionary Language gesture handler
@@ -20175,6 +20915,13 @@ function AskGPT:showDictionaryPopupManager()
   prompts_manager:showDictionaryPopupManager()
 end
 
+-- The action rows of the menu that text selected inside a window gets
+-- (Menus & Buttons: Selection Menu Actions; B824)
+function AskGPT:showSelectionMenuManager()
+  local prompts_manager = PromptsManager:new(self)
+  prompts_manager:showSelectionMenuManager()
+end
+
 function AskGPT:showQuickActionsManager()
   local prompts_manager = PromptsManager:new(self)
   prompts_manager:showQuickActionsManager()
@@ -20289,6 +21036,73 @@ function AskGPT:showNotebookPathPicker(revert_to)
   UIManager:show(path_chooser)
 end
 
+--- A highlight action run on the selection KOReader's highlight module
+--- holds, as a button of the highlight menu runs it: everything that needs
+--- the selection is read while it is alive (its text, the dictionary context,
+--- the window of text around it, its place for Save to Note), the menu and
+--- the selection are closed, then the action runs. One copy for the highlight
+--- menu's buttons and for KOReader's own Translate taken over (B785).
+-- @param hl KOReader's ReaderHighlight, holding a selected_text
+-- @param variant table|nil a run option (the hold menu's, a take-over's engine)
+-- @param features table|nil the settings as the caller already read them
+function AskGPT:runOnSelection(action, hl, variant, features)
+  features = features or self.settings:readSetting("features") or {}
+  -- Capture text and extract context BEFORE closing highlight overlay
+  local selected_text = hl.selected_text.text
+  local context = ""
+  -- Check if highlight module has the getSelectedWordContext method
+  -- Note: Method is on self.ui.highlight, not the instance handed over
+  if self.ui.highlight and self.ui.highlight.getSelectedWordContext then
+    local context_mode = require("koassistant.books.book_settings")
+      .resolveDictionaryContext(self.ui and self.ui.doc_settings, features)
+    -- Skip context extraction if mode is "none"
+    if context_mode ~= "none" then
+      local context_chars = features.dictionary_context_chars or 100
+      context = Dialogs.extractSurroundingContext(
+        self.ui,
+        selected_text,
+        context_mode,
+        context_chars,
+        nil,
+        -- the far side is clamped while spoiler protection is on (B436)
+        Dialogs.contextAfterLimit(features,
+          require("koassistant.books.book_settings").resolveSpoilerFree(self:_openBookDS(), features) or false)
+      )
+    end
+  end
+  -- Pre-extract the surrounding-context window while the selection is alive
+  -- (onClose clears it; handlePredefinedPrompt trims per the resolved mode)
+  local sc_window = Dialogs.fetchSelectionContextWindow(self.ui, selected_text)
+
+  -- Capture full selection data for "Save to Note" feature (before onClose clears it)
+  local st = hl.selected_text
+  local selection_data = {
+    text = st.text,
+    pos0 = st.pos0,
+    pos1 = st.pos1,
+    sboxes = st.sboxes,
+    pboxes = st.pboxes,
+    ext = st.ext,
+    drawer = st.drawer,
+    color = st.color,
+  }
+
+  -- Close highlight overlay to prevent darkening on saved highlights
+  hl:onClose()
+
+  if action.local_handler then
+    -- Local actions don't need network
+    self:updateConfigFromSettings()
+    self:executeQuickAction(action, selected_text, context, selection_data, sc_window, variant)
+  else
+    NetworkMgr:runWhenConnected(function()
+      self:updateConfigFromSettings()
+      -- Pass extracted context and selection data to executeQuickAction
+      self:executeQuickAction(action, selected_text, context, selection_data, sc_window, variant)
+    end)
+  end
+end
+
 -- Register quick-action shortcut SLOTS for the highlight menu.
 -- Called once during init. A fixed set of stable slot ids is always registered; each
 -- slot resolves "the i-th entry of the CURRENT ordered highlight-menu action list"
@@ -20368,66 +21182,10 @@ function AskGPT:registerHighlightMenuActions()
       -- run it once another way (B345) through the same capture, while the
       -- menu (and so the selection) is still open under the hold dialog
       local function runSlot(variant)
-        -- Capture text and extract context BEFORE closing highlight overlay
-        local selected_text = reader_highlight_instance.selected_text.text
-        local context = ""
-        -- Check if highlight module has the getSelectedWordContext method
-        -- Note: Method is on self.ui.highlight, not reader_highlight_instance
-        if self.ui.highlight and self.ui.highlight.getSelectedWordContext then
-          local context_mode = require("koassistant.books.book_settings")
-            .resolveDictionaryContext(self.ui and self.ui.doc_settings, cur_features)
-          -- Skip context extraction if mode is "none"
-          if context_mode ~= "none" then
-            local context_chars = cur_features.dictionary_context_chars or 100
-            context = Dialogs.extractSurroundingContext(
-              self.ui,
-              selected_text,
-              context_mode,
-              context_chars,
-              nil,
-              -- the far side is clamped while spoiler protection is on (B436)
-              Dialogs.contextAfterLimit(cur_features,
-                require("koassistant.books.book_settings").resolveSpoilerFree(self:_openBookDS(), cur_features) or false)
-            )
-          end
-        end
-        -- Pre-extract the surrounding-context window while the selection is alive
-        -- (onClose clears it; handlePredefinedPrompt trims per the resolved mode)
-        local sc_window = Dialogs.fetchSelectionContextWindow(self.ui, selected_text)
-
-        -- Capture full selection data for "Save to Note" feature (before onClose clears it)
-        local selection_data = nil
-        if reader_highlight_instance.selected_text then
-          local st = reader_highlight_instance.selected_text
-          selection_data = {
-            text = st.text,
-            pos0 = st.pos0,
-            pos1 = st.pos1,
-            sboxes = st.sboxes,
-            pboxes = st.pboxes,
-            ext = st.ext,
-            drawer = st.drawer,
-            color = st.color,
-          }
-        end
-
-        -- Close highlight overlay to prevent darkening on saved highlights
-        reader_highlight_instance:onClose()
-
-        if action.local_handler then
-          -- Local actions don't need network
-          self:updateConfigFromSettings()
-          self:executeQuickAction(action, selected_text, context, selection_data, sc_window, variant)
-        else
-          NetworkMgr:runWhenConnected(function()
-            self:updateConfigFromSettings()
-            -- Pass extracted context and selection data to executeQuickAction
-            self:executeQuickAction(action, selected_text, context, selection_data, sc_window, variant)
-          end)
-        end
+        self:runOnSelection(action, reader_highlight_instance, variant, cur_features)
       end
       return {
-        text = Constants.koaLabel(ActionService.getActionDisplayText(action, cur_features), "highlight", cur_features),
+        text = Constants.koaLabel(ActionService.getActionDisplayText(action, cur_features), "highlight", cur_features, action),
         enabled = pinned_study or Device:hasClipboard(),
         allow_hold_when_disabled = true,
         hold_callback = not pinned_study and function()
@@ -20479,11 +21237,19 @@ function AskGPT:syncDictionaryBypass()
   if bypass_enabled or intercept_on then
     -- Store original method if not already stored
     if not dictionary._koassistant_original_onLookupWord then
-      dictionary._koassistant_original_onLookupWord = dictionary.onLookupWord
+      -- (only a function another plugin put on this object; KOReader's own is
+      -- looked up at each call: AskGPT.nativeMethod)
+      dictionary._koassistant_original_onLookupWord = rawget(dictionary, "onLookupWord") or true
       logger.dbg("KOAssistant: Storing original ReaderDictionary:onLookupWord")
     end
 
     local self_ref = self
+    -- KOReader's own lookup as it is now, for every lookup this wrapper does
+    -- not take itself
+    local function native(dict_self, ...)
+      local fn = AskGPT.nativeMethod(dict_self, "onLookupWord", dictionary._koassistant_original_onLookupWord)
+      if fn then return fn(dict_self, ...) end
+    end
     -- KOReader's own Dictionary row in the highlight menu is a pick of
     -- KOReader's dictionary by name (B716): its callback runs lookupDict while
     -- the menu is still open, which is what tells it from the default
@@ -20512,7 +21278,7 @@ function AskGPT:syncDictionaryBypass()
       dict_self._koassistant_explicit_dictionary = nil
       local vocab = self_ref.ui and self_ref.ui.vocabbuilder  -- the plugin, by its folder name
       if explicit or (vocab and vocab.widget and vocab.widget.current_lookup_word == word) then
-        return dictionary._koassistant_original_onLookupWord(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
+        return native(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
       end
       -- A pick of Dictionary in the plugin's own selection popup (a chat
       -- window, an X-Ray page): the dictionary flow the reader set up, the
@@ -20529,6 +21295,10 @@ function AskGPT:syncDictionaryBypass()
       if type(word) == "string" and dict_self.cleanSelection then
         clean_word = dict_self:cleanSelection(word, is_sane)
       end
+      -- Whose this lookup is (B829): the book its window handed over, else
+      -- the nearest window under the one on top that names its owner, else
+      -- the open book. Read without consuming the mark (see below).
+      local lookup_owner, owner_file = self_ref:_lookupOwner(dict_self._koassistant_lookup_book)
       -- X-Ray intercept: exact entity hit → its X-Ray entry, ahead of any
       -- bypass action. Reads the lookup-book flag WITHOUT consuming (the
       -- fall-through paths hand it to the normal chain); consumes only when
@@ -20536,8 +21306,7 @@ function AskGPT:syncDictionaryBypass()
       -- (book > global) — install-time capture would strand book overrides.
       do
         local ActionCache = require("koassistant.artifacts.action_cache")
-        local i_file = dict_self._koassistant_lookup_book
-          or (self_ref.ui and self_ref.ui.document and self_ref.ui.document.file)
+        local i_file = owner_file
         -- Memoized route index (slice 2): a stat per tap instead of the old
         -- full cache parse per tap — the #63 one-parse-per-tap cost is gone.
         -- The raw word first (a name like "D'Arnel" matches as selected;
@@ -20552,7 +21321,7 @@ function AskGPT:syncDictionaryBypass()
         end
         if hit_word then
           logger.dbg("KOAssistant: X-Ray intercept - word matches entity, opening X-Ray")
-          local lookup_book = dict_self._koassistant_lookup_book
+          local lookup_book = lookup_owner.book
           dict_self._koassistant_non_reader_lookup = nil
           dict_self._koassistant_lookup_book = nil
           -- No dict window will ever exist to clear the reader's selection
@@ -20586,7 +21355,9 @@ function AskGPT:syncDictionaryBypass()
             card_opts = { document_path = lookup_book, sboxes = card_boxes }
           end
           self_ref:openXrayCard(hit_word, card_opts)
-          return
+          -- handled, as KOReader's own function says of a lookup (see the
+          -- bypass's own return below)
+          return true
         end
       end
       -- The bypass settings per call, never frozen at install (B341: a wrapper
@@ -20596,12 +21367,14 @@ function AskGPT:syncDictionaryBypass()
       bypass_enabled = features.dictionary_bypass_enabled
       -- Intercept-only install with no entity hit (the native dictionary), or
       -- nothing left after cleaning (a punctuation-only selection: KOReader's
-      -- "no result" window is what clears the highlight)
-      if not bypass_enabled or clean_word == "" then
-        if dictionary._koassistant_original_onLookupWord then
-          return dictionary._koassistant_original_onLookupWord(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
-        end
-        return
+      -- "no result" window is what clears the highlight), or a "word" with no
+      -- letter in it (a number, a mark, a glyph of a font's private range): a
+      -- dictionary action has nothing to define there, and KOReader's own
+      -- lookup is what another plugin hangs its own answer on (a held verse
+      -- number that a scripture plugin answers with a window of its own)
+      if not bypass_enabled or clean_word == ""
+          or not require("koassistant.ui.chatgptviewer").hasLetter(clean_word) then
+        return native(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
       end
       -- Get the bypass action from settings (default: quick_define)
       local action_id = features.dictionary_bypass_action or "quick_define"
@@ -20625,19 +21398,13 @@ function AskGPT:syncDictionaryBypass()
             timeout = 5,
           })
         end
-        if dictionary._koassistant_original_onLookupWord then
-          return dictionary._koassistant_original_onLookupWord(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
-        end
-        return
+        return native(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
       end
 
       -- With Look up in X-Ray as the bypass action, Dictionary picked in the
       -- selection popup still means the dictionary (its X-Ray row is beside it)
       if skip_xray and bypass_action.local_handler == "xray_lookup" then
-        if dictionary._koassistant_original_onLookupWord then
-          return dictionary._koassistant_original_onLookupWord(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
-        end
-        return
+        return native(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
       end
 
       -- Check cache requirements before executing
@@ -20646,14 +21413,10 @@ function AskGPT:syncDictionaryBypass()
         -- Chat-viewer lookups carry their own book (may differ from the open
         -- one). Read WITHOUT consuming — the fall-through paths below hand the
         -- flags to the normal dictionary-popup chain, which consumes them.
-        local file = dict_self._koassistant_lookup_book
-            or (self_ref.ui and self_ref.ui.document and self_ref.ui.document.file)
+        local file = owner_file
         if not file or not ActionCache.hasAnyXray(file) then
           logger.dbg("KOAssistant: Dictionary bypass - action requires X-Ray cache, falling through to dictionary")
-          if dictionary._koassistant_original_onLookupWord then
-            return dictionary._koassistant_original_onLookupWord(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
-          end
-          return
+          return native(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
         end
         -- Word-level conditional (#63 round 10): with the X-Ray lookup as the
         -- bypass action, a word NO X-Ray matches falls through to the normal
@@ -20671,20 +21434,32 @@ function AskGPT:syncDictionaryBypass()
             doc, { skip_description = true })
           if #hits == 0 then
             logger.dbg("KOAssistant: Dictionary bypass - no X-Ray entry for word, falling through to dictionary")
-            if dictionary._koassistant_original_onLookupWord then
-              return dictionary._koassistant_original_onLookupWord(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
-            end
-            return
+            return native(dict_self, word, is_sane, boxes, highlight, link, dict_close_callback)
           end
         end
       end
 
       -- Check if this is a non-reader lookup (e.g., from ChatGPT viewer or nested dictionary).
       -- Context extraction from the book page would be irrelevant in these cases.
+      -- (a word whose window names an owner stood in a window, never on the
+      -- open book's page, whether or not the caller said so)
       local non_reader_lookup = dict_self._koassistant_non_reader_lookup
-      local lookup_book_override = dict_self._koassistant_lookup_book
+        or lookup_owner.book ~= nil or lookup_owner.store ~= nil
+      local lookup_book_override = lookup_owner.book
+      -- Where the word stands in the window it was selected in, and the way
+      -- its mark there comes off (B819; ChatGPTViewer.lookupFromWindow): this
+      -- run's from here on, whose answer is then shown beside the word
+      local lookup_place = dict_self._koassistant_lookup_place
+      -- What window the word stands in, where its window said (B857): the
+      -- run gets the word's sentence from that window's text, as a word of
+      -- the book gets the one around it on the page. Good for the word it
+      -- was handed over with alone.
+      local lookup_window = require("koassistant.ui.dict_buttons").lookupWindowFor(
+        dict_self._koassistant_lookup_window, word, os.time())
       dict_self._koassistant_non_reader_lookup = nil  -- Consume flags
       dict_self._koassistant_lookup_book = nil
+      dict_self._koassistant_lookup_place = nil
+      dict_self._koassistant_lookup_window = nil
 
       -- IMPORTANT: Extract context BEFORE clearing highlight
       -- The highlight object contains the selection state needed for context extraction.
@@ -20736,18 +21511,42 @@ function AskGPT:syncDictionaryBypass()
         }
       end
 
+      -- Vocab builder auto-add in bypass mode, ALSO before the selection is
+      -- cleared (B823): the builder is handed the word alone and reads the
+      -- sentence around it itself, from KOReader's live selection. Sent after
+      -- the clear below, every word the bypass added arrived without one.
+      -- Only when the builder's own Auto add is on AND the bypass's switch
+      -- allows it; never for a local action (its lookup asks nobody).
+      local vocab_added = false
+      if not bypass_action.local_handler then
+        local vocab_settings = G_reader_settings and G_reader_settings:readSetting("vocabulary_builder") or {}
+        if vocab_settings.enabled and self_ref.ui.vocabbuilder  -- the plugin, by its folder name
+            and features.dictionary_bypass_vocab_add ~= false then
+          local book_title = (self_ref.ui.doc_props and self_ref.ui.doc_props.display_title) or _("AI Dictionary lookup")
+          local Event = require("ui/event")
+          self_ref.ui:handleEvent(Event:new("WordLookedUp", clean_word, book_title, false))
+          vocab_added = true
+          logger.dbg("KOAssistant: Auto-added word to vocabulary builder (bypass): " .. clean_word)
+        end
+      end
+
       -- NOW clear the selection highlight (after context and selection_data extraction)
       -- KOReader uses highlight:clear() to remove the selection highlight
       if highlight and highlight.clear then
         highlight:clear()
       end
-      -- Also call the close callback if provided (for additional cleanup)
-      if dict_close_callback then
+      -- Also call the close callback if provided (for additional cleanup).
+      -- (KOReader's dictionary window clears its own mark of a word held in
+      -- a definition through it; a word that brought its place keeps the
+      -- mark until the answer's popup goes, and the run takes it off.)
+      if dict_close_callback and not lookup_place then
         dict_close_callback()
       end
 
       -- Execute the default action directly (context already captured above)
       if bypass_action.local_handler then
+        -- (no answer to stand beside the word: its mark goes now)
+        if lookup_place and type(lookup_place.clear) == "function" then lookup_place.clear() end
         -- Local actions don't need network or dictionary-specific config
         self_ref:updateConfigFromSettings()
         -- The same scrubbed copy as executeDictAction's local branch (sweep 2026-11-06)
@@ -20758,8 +21557,7 @@ function AskGPT:syncDictionaryBypass()
         self_ref:_scrubContextFeatures(local_config.features)
         Dialogs.executeDirectAction(self_ref.ui, bypass_action, clean_word, local_config, self_ref, {
           -- the window's own book, else the open one (the sweep of 2026-11-06)
-          document_path = lookup_book_override
-            or (self_ref.ui.document and self_ref.ui.document.file),
+          document_path = owner_file,
         })
       else
         NetworkMgr:runWhenConnected(function()
@@ -20775,7 +21573,10 @@ function AskGPT:syncDictionaryBypass()
               interaction_languages = features.interaction_languages,
               user_languages = features.user_languages,
               primary_language = features.primary_language,
-            }, self_ref.ui and self_ref.ui.doc_settings))
+            }, (lookup_book_override
+                and require("koassistant.storage.doc_settings").resolve(lookup_book_override, self_ref.ui))
+              -- (a window of no book follows no book's languages)
+              or (not lookup_owner.store and self_ref.ui and self_ref.ui.doc_settings) or nil))
 
           -- Create a shallow copy of configuration to avoid polluting global state
           local dict_config = {}
@@ -20821,6 +21622,8 @@ function AskGPT:syncDictionaryBypass()
           dict_config.features._selection_context_window = sc_window
           -- Store selection_data for "Save to Note" feature (word position only)
           dict_config.features.selection_data = selection_data
+          -- A word selected in a window (set-or-clear): the popup's place
+          dict_config.features._window_selection = lookup_place
 
           -- Skip auto-save for dictionary if setting is enabled (default: true)
           if features.dictionary_disable_auto_save ~= false then
@@ -20844,17 +21647,20 @@ function AskGPT:syncDictionaryBypass()
             dict_config.features.enable_streaming = false
           end
 
-          -- Vocab builder auto-add in bypass mode:
-          -- Only add if both vocab builder is enabled AND the bypass vocab setting allows it
-          local vocab_settings = G_reader_settings and G_reader_settings:readSetting("vocabulary_builder") or {}
-          if vocab_settings.enabled and self_ref.ui.vocabbuilder  -- the plugin, by its folder name
-              and features.dictionary_bypass_vocab_add ~= false then
-            local book_title = (self_ref.ui.doc_props and self_ref.ui.doc_props.display_title) or _("AI Dictionary lookup")
-            local Event = require("ui/event")
-            self_ref.ui:handleEvent(Event:new("WordLookedUp", clean_word, book_title, false))
+          -- (the word went to the Vocabulary builder above, while the
+          -- selection was there: the window's button then reads "Added")
+          if vocab_added then
             dict_config.features.vocab_word_auto_added = true
-            logger.dbg("KOAssistant: Auto-added word to vocabulary builder (bypass): " .. clean_word)
           end
+
+          -- A word held in a window of another book than the open one is
+          -- that book's, one held in a general chat's window no book's
+          -- (B829, as the dictionary popup's buttons)
+          if lookup_owner.book or lookup_owner.store then
+            require("koassistant.ui.chatgptviewer").applySelectionOwner(dict_config, lookup_owner)
+          end
+          -- ... and its sentence is the window's (B857)
+          self_ref:_attachLookupWindow(dict_config, lookup_window, word, bypass_action, owner_file)
 
           -- Execute the action
           Dialogs.executeDirectAction(
@@ -20866,12 +21672,21 @@ function AskGPT:syncDictionaryBypass()
           )
         end)
       end
+      -- The lookup is handled, as KOReader's own function says of every
+      -- lookup. A lookup sent as an EVENT (a word held inside KOReader's
+      -- dictionary window arrives so) goes on to the next module otherwise:
+      -- KOReader's Wikipedia module inherits the dictionary's function and
+      -- looked the word up a second time, leaving "Searching dictionary
+      -- for: ..." on screen over the answer and an error in the log (B819)
+      return true
     end
     logger.dbg("KOAssistant: Dictionary bypass enabled")
   else
     -- Restore original method
     if dictionary._koassistant_original_onLookupWord then
-      dictionary.onLookupWord = dictionary._koassistant_original_onLookupWord
+      -- (what stood on the object before, or nothing: the class's own shows again)
+      local kept = dictionary._koassistant_original_onLookupWord
+      dictionary.onLookupWord = type(kept) == "function" and kept or nil
       dictionary._koassistant_original_onLookupWord = nil
       logger.dbg("KOAssistant: Dictionary bypass disabled, restored original dictionary lookup")
     end
@@ -20906,11 +21721,47 @@ function AskGPT:syncHighlightBypass()
   -- steps aside (bypass AND intercept), handing back the native menu. A
   -- release that never reaches the menu overwrites the stash on the next
   -- one — self-healing, no staleness.
+  --
+  -- A switch of ours that is on takes its touch whatever KOReader's Long-press
+  -- action is (B799; the maintainer, 2026-11-30: "they bypass what you have
+  -- chosen ... the only thing you flip is the bypass"). KOReader gives a
+  -- selection to that action and opens the highlight menu under "Ask" alone,
+  -- or after a long final hold; so for a release one of the switches takes
+  -- (LongPress.plan) KOReader is handed a long hold, its own way from any
+  -- action to the menu, and the menu wrapper below runs the switch. The real
+  -- hold is stashed first, so a real very long press is still the reader's
+  -- way to the menu. No setting of KOReader's is changed or read differently.
   if not highlight._koassistant_original_onHoldRelease then
     highlight._koassistant_original_onHoldRelease = highlight.onHoldRelease
     highlight.onHoldRelease = function(hl_self, ...)
-      hl_self._koassistant_long_final = hl_self.long_hold_reached or nil
-      return highlight._koassistant_original_onHoldRelease(hl_self, ...)
+      local long_final = hl_self.long_hold_reached or nil
+      hl_self._koassistant_long_final = long_final
+      hl_self._koassistant_held_word = nil
+      local lifted = false
+      local text = hl_self.selected_text and hl_self.selected_text.text
+      if type(text) == "string" and not hl_self.select_mode and not hl_self.clear_id then
+        local held = hl_self.is_word_selection and true or false
+        -- the menu wrapper cannot tell a held word from a one-word selection
+        -- any more: KOReader clears its own flag on the way there
+        hl_self._koassistant_held_word = held or nil
+        local LongPress = require("koassistant.core.long_press")
+        local features = self_ref.settings:readSetting("features") or {}
+        local plan = LongPress.plan(LongPress.read(G_reader_settings), {
+          held_word = held,
+          long = long_final and true or false,
+          as_word = require("koassistant.ui.chatgptviewer").countsAsWord(text, features),
+        }, LongPress.switches(features))
+        if plan.lift then
+          hl_self.long_hold_reached = true
+          lifted = true
+        end
+      end
+      local result = highlight._koassistant_original_onHoldRelease(hl_self, ...)
+      -- KOReader resets the flag itself on a touch screen; elsewhere, and for
+      -- a release it ended early, it must not outlive this release
+      if lifted then hl_self.long_hold_reached = false end
+      hl_self._koassistant_held_word = nil
+      return result
     end
   end
 
@@ -20928,6 +21779,8 @@ function AskGPT:syncHighlightBypass()
       if clear then return end
       local features = self_ref.settings:readSetting("features") or {}
       if not (features.highlight_bypass_enabled
+          or features.dictionary_bypass_enabled  -- takes a held word KOReader treats as selected text
+          or (tonumber(features.short_selection_words) or 1) > 1
           or self_ref:_xrayInterceptEnabled(self_ref.ui
             and self_ref.ui.document and self_ref.ui.document.file)) then
         return
@@ -21001,6 +21854,34 @@ function AskGPT:syncHighlightBypass()
       end
     end
 
+    -- The word rule, ahead of the highlight bypass (LongPress.takes, the one
+    -- decision the release wrapper above plans with too).
+    -- A word held in place that KOReader treats as selected text (its
+    -- "Dictionary on single word selection" off), with the dictionary bypass
+    -- on: KOReader's own lookup of a held word, which the bypass takes (B799).
+    -- Short selections as a word (B791): a selection of up to the reader's
+    -- number of words goes where a held word goes, KOReader's lookup (its
+    -- dictionary, or the dictionary bypass's action when that is on), in
+    -- place of the menu and of the highlight bypass. KOReader's own function
+    -- for "Dictionary" on a selection does it; the wrapper beside it takes a
+    -- lookup as the reader's pick of KOReader's dictionary only while the
+    -- highlight menu is open, which it is not here.
+    local take
+    if hl_self.selected_text and type(hl_self.selected_text.text) == "string" then
+      take = require("koassistant.core.long_press").takes({
+        held_word = hl_self._koassistant_held_word == true,
+        as_word = require("koassistant.ui.chatgptviewer").countsAsWord(hl_self.selected_text.text, features),
+      }, require("koassistant.core.long_press").switches(features))
+    end
+    if take == "word" and hl_self.lookupDictWord then
+      hl_self:lookupDictWord()
+      return true
+    end
+    if take == "lookup" and hl_self.lookupDict then
+      hl_self:lookupDict()
+      return true
+    end
+
     -- Check if bypass is enabled
     if features.highlight_bypass_enabled then
       local action_id = features.highlight_bypass_action or "translate"
@@ -21046,6 +21927,59 @@ function AskGPT:syncHighlightBypass()
   end
 
   logger.dbg("KOAssistant: Highlight bypass synced")
+end
+
+--- KOReader's own Translate taken over (B785; Translate Settings, Take Over
+--- KOReader's Translate, off by default). KOReader's translator has three
+--- doors in a book and two functions of its highlight module behind them:
+--- `translate` (the highlight menu's Translate button and the Long-press
+--- action "Translate") and `onTranslateCurrentPage` (its menu row and its
+--- gesture). With the switch on, each runs the plugin's own Translate with
+--- Google for that one run, whatever Translate With says: the answer in the
+--- plugin's popup or window, with its mark, its record and its place in the
+--- file for Anki. The switch is read at each call, so it needs no restart.
+--- Off, and for a selection with no text (a scanned page, which KOReader
+--- reads with OCR), both functions are KOReader's own. The Translate button
+--- of KOReader's dictionary window is not touched.
+function AskGPT:syncTranslateTakeover()
+  local hl = self.ui and self.ui.highlight
+  if not hl or hl._koassistant_original_translate or type(hl.translate) ~= "function" then return end
+  local self_ref = self
+  hl._koassistant_original_translate = hl.translate
+  hl.translate = function(hl_self, ...)
+    if self_ref:_takeOverTranslate(hl_self) then return end
+    return hl._koassistant_original_translate(hl_self, ...)
+  end
+  if type(hl.onTranslateCurrentPage) == "function" then
+    hl._koassistant_original_translatePage = hl.onTranslateCurrentPage
+    hl.onTranslateCurrentPage = function(hl_self, ...)
+      if self_ref:_takesOverTranslate() then
+        self_ref:translateCurrentPage({ engine = "machine" })
+        return
+      end
+      return hl._koassistant_original_translatePage(hl_self, ...)
+    end
+  end
+end
+
+--- Whether KOReader's own Translate is the plugin's now (the reader's switch)
+function AskGPT:_takesOverTranslate()
+  local features = self.settings:readSetting("features") or {}
+  return features.translate_takeover_koreader == true
+end
+
+--- KOReader's Translate of a selection, taken over: the plugin's Translate on
+--- that selection, with Google, as the highlight menu's Translate (KOA) runs.
+-- @param hl KOReader's ReaderHighlight at the moment its `translate` is called
+-- @return boolean true = the plugin ran it (false = KOReader's own is to run)
+function AskGPT:_takeOverTranslate(hl)
+  if not self:_takesOverTranslate() then return false end
+  local st = hl.selected_text
+  if not (st and type(st.text) == "string" and st.text ~= "") then return false end
+  local action = self:_translateAction()
+  if not action then return false end
+  self:runOnSelection(action, hl, { engine = "machine" })
+  return true
 end
 
 --- Ambient X-Ray marks (slice 2): install/refresh/remove the paint layer per
@@ -21132,6 +22066,9 @@ function AskGPT:openXrayCard(query, opts)
   local features = self.settings:readSetting("features") or {}
   local file = (opts and opts.document_path)
     or (self.ui and self.ui.document and self.ui.document.file)
+  -- An imported story guide (B840) answers as its reader's place and settings
+  -- are now (from memory when nothing changed)
+  require("koassistant.xray.story_guide_import").settle(self, file)
   local XrayCard = require("koassistant.xray.xray_card")
   local ok, hit = pcall(XrayCard.resolve, file, query,
     { include_ahead = self:_xrayAheadEnabled(file),
@@ -21228,8 +22165,12 @@ function AskGPT:openXrayCard(query, opts)
     on_full = openFull,
     card_length = marking.card_length,
     ahead_card = marking.ahead_card,
-    -- the footnote panel's page takes the reader's Arabic font from it
+    -- the footnote panel's page takes the reader's Arabic font from it, the
+    -- popup the view of its text
     features = features,
+    -- (the popup style: a word or a passage held in the card)
+    plugin = self,
+    document_path = file,
   })
 end
 
@@ -22131,6 +23072,8 @@ function AskGPT:resetActionMenus(silent)
   -- File browser actions
   self.settings:delSetting("file_browser_actions")
   self.settings:delSetting("_dismissed_file_browser_actions")
+  -- The selection menu's own list (B824): it follows the Minimal Popup's again
+  if self.action_service then self.action_service:setSelectionMenuActions(nil) end
   -- the gesture defaults the reader removed come back with a reset (B581;
   -- the queue audit of 2026-11-06)
   self.settings:delSetting("_dismissed_gesture_actions")
@@ -22157,6 +23100,18 @@ function AskGPT:resetDictionaryPopupActions(touchmenu_instance)
   self.settings:flush()
   UIManager:show(Notification:new{
     text = _("Dictionary popup actions reset"),
+    timeout = 2,
+  })
+  if touchmenu_instance then touchmenu_instance:updateItems() end
+end
+
+-- Reset the selection menu's actions only (B824): the list follows the
+-- Minimal Popup's actions again
+function AskGPT:resetSelectionMenuActions(touchmenu_instance)
+  if self.action_service then self.action_service:setSelectionMenuActions(nil) end
+  self:updateConfigFromSettings()
+  UIManager:show(Notification:new{
+    text = _("Selection menu actions reset"),
     timeout = 2,
   })
   if touchmenu_instance then touchmenu_instance:updateItems() end
@@ -24684,15 +25639,122 @@ function AskGPT:showWizardLanguagePicker(next_step)
   UIManager:show(picker_dialog)
 end
 
--- Patch TextViewer and DictQuickLookup for unified text selection behavior:
+--- The Chat button for a lookup window that takes no button a plugin
+--- registers (the full-page Wikipedia article, B856): the same button the
+--- Dictionary Popup list holds, where the reader has it there.
+-- @param popup KOReader's DictQuickLookup
+-- @return table|nil a button for KOReader's button table
+function AskGPT:lookupChatButton(popup)
+  local features = self.settings:readSetting("features") or {}
+  if features.enable_dictionary_hook == false then return nil end
+  local DictButtons = require("koassistant.ui.dict_buttons")
+  local has_open_book = self.ui and self.ui.document ~= nil
+  local actions = self.action_service:getDictionaryPopupActionObjects(has_open_book,
+    has_open_book and self.ui.document.file)
+  for _idx, action in ipairs(actions) do
+    if action.local_handler == "lookup_chat" then
+      if not DictButtons.shouldShow(popup, action, has_open_book) then return nil end
+      local self_ref = self
+      return {
+        id = "koassistant_lookup_chat",
+        text = DictButtons.label(ActionService.getActionDisplayText(action, features), features, action),
+        callback = function() self_ref:chatAboutLookup(popup) end,
+        hold_callback = function()
+          require("koassistant.ui.action_hold").show(self_ref, action, { surface = "dictionary" })
+        end,
+      }
+    end
+  end
+  return nil
+end
+
+--- KOReader's lookup window and the buttons plugins put on it (B856; the
+--- maintainer, 2026-12-08: "our new Chat button causes more and more chat
+--- buttons to open every time you open it ... it also didn't show up in the
+--- full size wikipedia window"). Two things KOReader's own build of the rows
+--- does, both in every release that has the button API (2026.07 to the
+--- nightlies of December 2026):
+---
+--- A WIKIPEDIA window's rows are built on the dictionary module's stored
+--- default layout itself (a dictionary window's on a copy), and every
+--- plugin's transient row is appended to it. No button of ours showed on a
+--- Wikipedia window before the Chat button (B842), so nothing was appended;
+--- with it, each Wikipedia window built left one more Chat row in the layout
+--- every later window starts from, the dictionary's too. Such a window is
+--- handed a copy to build on (DictButtons.withLayoutCopy).
+---
+--- The FULL-PAGE article has a fixed row of two buttons and asks no plugin:
+--- the Chat button goes between them (lookupChatButton).
+---
+--- Installed once, on the class: every lookup window is built through it.
+function AskGPT:patchLookupWindowButtons()
+  local DictQuickLookup = require("ui/widget/dictquicklookup")
+  if DictQuickLookup._koassistant_layout_patched then return end
+  -- (a KOReader from before the button API builds its rows elsewhere)
+  if type(DictQuickLookup.buildButtonLayout) ~= "function" then return end
+  DictQuickLookup._koassistant_layout_patched = true
+  local original = DictQuickLookup.buildButtonLayout
+  local self_ref = self
+  function DictQuickLookup:buildButtonLayout()
+    local DictButtons = require("koassistant.ui.dict_buttons")
+    if self.is_wiki_fullpage then
+      local rows = original(self)
+      local plugin = self.ui and self.ui.koassistant or liveInstance(self_ref)
+      local ok, button = pcall(function() return plugin and plugin:lookupChatButton(self) or nil end)
+      if not ok then logger.warn("KOAssistant: the full-page lookup window's Chat button failed:", button) end
+      return DictButtons.intoFixedRow(rows, ok and button or nil)
+    end
+    local dictionary = self.ui and self.ui.dictionary
+    if self.is_wiki and dictionary then
+      return DictButtons.withLayoutCopy(dictionary, require("util").tableDeepCopy, function()
+        return original(self)
+      end)
+    end
+    return original(self)
+  end
+end
+
+-- KOReader's dictionary window: a selected part of a definition saved at once
+-- as the looked-up word's note (B790), for the reader who turned the switch on
+-- (Dictionary Settings, Keeping; off by default). It takes the place of KOReader's own
+-- answer to a selection there, a lookup of the selected text, which is the one
+-- function every such selection ends in; with the switch off, or for a lookup
+-- that was not made in the book, that function runs as before. Installed once,
+-- the switch read at each selection.
+function AskGPT:patchDictionarySelectionSave()
+  local DictQuickLookup = require("ui/widget/dictquicklookup")
+  if DictQuickLookup._koassistant_keep_patched then return end
+  DictQuickLookup._koassistant_keep_patched = true
+  local original = DictQuickLookup.lookupDictionaryOrWikipedia
+  function DictQuickLookup:lookupDictionaryOrWikipedia(selected_text, switch_domain)
+    local reader_ui = require("apps/reader/readerui").instance
+    local plugin = reader_ui and reader_ui.koassistant
+    local features = plugin and plugin.settings and plugin.settings:readSetting("features") or nil
+    if features and features.dict_selection_saves_note == true
+        and type(selected_text) == "string" and selected_text:find("%S") then
+      local DictButtons = require("koassistant.ui.dict_buttons")
+      -- (a window opened from another dictionary window keeps on that one's passage, B800)
+      DictButtons.takeKeepSelection(self, nil, DictQuickLookup.window_list)
+      if DictButtons.canKeepDefinition(self) then
+        plugin:keepDictionaryDefinition(self, selected_text)
+        return true
+      end
+    end
+    return original(self, selected_text, switch_domain)
+  end
+end
+
+-- Patch TextViewer, DictQuickLookup and FootnoteWidget (KOReader's three
+-- windows in which text can be selected) for unified text selection behavior:
 -- Single word + short hold → dictionary lookup
 -- Single word + long hold → selection popup (Copy, Dictionary, Translate, Notebook)
 -- Multi-word → selection popup
 -- Long hold threshold matches user's ges_hold_interval_ms setting.
+-- Installed once at start whatever the reader's switch says (Menus & Buttons,
+-- Enhance text selection); the switch is read at each selection and at each
+-- window's start, so a change needs no restart (B795). Off, every patched
+-- function is KOReader's own.
 function AskGPT:patchTextSelectionHandlers()
-  local features = self.settings:readSetting("features") or {}
-  if features.enhance_text_selection ~= true then return end
-
   local TextViewer = require("ui/widget/textviewer")
   local DictQuickLookup = require("ui/widget/dictquicklookup")
   local ReaderUI = require("apps/reader/readerui")
@@ -24708,21 +25770,68 @@ function AskGPT:patchTextSelectionHandlers()
     return reader_ui and reader_ui.koassistant
   end
 
+  -- The reader's switch, from the plugin instance on screen: the file
+  -- browser's and the reader's each hold their own copy of the settings
+  local self_ref = self
+  local function switchOn()
+    local plugin = getPlugin() or liveInstance(self_ref)
+    local f = plugin and plugin.settings and plugin.settings:readSetting("features")
+    return type(f) == "table" and f.enhance_text_selection == true
+  end
+
+  -- The book a notebook toast names: the open book by its own title, another
+  -- book (a window opened from that book's chat, X-Ray or saved result) by
+  -- its file's
+  local function notebookTitle(doc_path, reader_ui)
+    local open_path = reader_ui and reader_ui.document and reader_ui.document.file
+    if doc_path == open_path then
+      local props = reader_ui.doc_props
+      return props and (props.display_title or props.title) or nil
+    end
+    local ok, title = pcall(function()
+      return require("koassistant.books.book_groups").displayTitle(doc_path, reader_ui)
+    end)
+    return ok and type(title) == "string" and title ~= "" and title or nil
+  end
+
   -- Helper: clear highlight from a TextViewer's scroll widget
   -- (scroll_widget = post-2026-07 KOReader field name, scroll_text_w = older)
   -- (B612: the HTML mode of KOReader's TextViewer holds a ScrollHtmlWidget
   -- whose widget is htmlbox_widget, with the same two methods)
-  local function clearViewerHighlight(viewer)
+  local function viewerTextWidget(viewer)
     local sw = viewer and (viewer.scroll_widget or viewer.scroll_text_w)
-    local tw = sw and (sw.text_widget or sw.htmlbox_widget)
+    return sw and (sw.text_widget or sw.htmlbox_widget) or nil
+  end
+  local function clearViewerHighlight(viewer)
+    local tw = viewerTextWidget(viewer)
     if tw and tw.clearHighlight and tw:clearHighlight() then
       tw:redrawHighlight()
+    end
+  end
+  -- the same for KOReader's dictionary window (its text_widget is the scrolling one)
+  local function dictTextWidget(dql)
+    local sw = dql and dql.text_widget
+    return sw and (sw.htmlbox_widget or sw.text_widget) or nil
+  end
+  local function clearDictHighlight(dql)
+    local inner = dictTextWidget(dql)
+    if inner and inner.clearHighlight and inner:clearHighlight() then
+      inner:redrawHighlight()
     end
   end
 
   -- Patch TextViewer: add dictionary lookup + selection popup
   local orig_tv_handleTextSelection = TextViewer.handleTextSelection
+  -- What KOReader's text viewer is, for a chat or a run about text selected
+  -- in it (B824): its title and its text
+  local function viewerWindow(viewer)
+    return { kind = "viewer", title = type(viewer.title) == "string" and viewer.title or nil,
+      text = type(viewer.text) == "string" and viewer.text or nil }
+  end
   function TextViewer:handleTextSelection(text, hold_duration, start_idx, end_idx, to_source_index_func)
+    if not switchOn() then
+      return orig_tv_handleTextSelection(self, text, hold_duration, start_idx, end_idx, to_source_index_func)
+    end
     -- Respect existing text_selection_callback (used by X-Ray browser etc.)
     if self.text_selection_callback then
       self.text_selection_callback(text, hold_duration, start_idx, end_idx, to_source_index_func)
@@ -24735,25 +25844,39 @@ function AskGPT:patchTextSelectionHandlers()
       return orig_tv_handleTextSelection(self, text, hold_duration, start_idx, end_idx, to_source_index_func)
     end
 
-    -- One word (the viewer's rule: one token, no CJK run longer than a word)
-    if ChatGPTViewer.isSingleWord(text) and not ChatGPTViewer.isLongHold(hold_duration) then
-      -- Single word + short hold: dictionary lookup
+    -- A word (the viewer's rule: one, or up to the reader's number of words)
+    local plugin_now = getPlugin()
+    local features_now = plugin_now and plugin_now.settings and plugin_now.settings:readSetting("features") or nil
+    if ChatGPTViewer.countsAsWord(text, features_now) and not ChatGPTViewer.isLongHold(hold_duration) then
+      -- Single word + short hold: dictionary lookup. The dictionary bypass's
+      -- answer is shown beside the word where it stands in this window, the
+      -- word kept marked meanwhile (B819); any other lookup clears the mark
       reader_ui.dictionary._koassistant_non_reader_lookup = true
-      reader_ui.dictionary:onLookupWord(text)
-      clearViewerHighlight(self)
+      local viewer = self
+      local function clear() clearViewerHighlight(viewer) end
+      -- (a run that takes the lookup over gets the word's sentence from this
+      -- window's text, B857)
+      if not ChatGPTViewer.lookupFromWindow(reader_ui.dictionary,
+          ChatGPTViewer.windowSelection(ChatGPTViewer.selectionBoxes(viewerTextWidget(self)), clear),
+          function() reader_ui.dictionary:onLookupWord(text) end,
+          ChatGPTViewer.windowAt(viewerWindow(self), viewerTextWidget(self), text)) then
+        clear()
+      end
       return
     end
 
     -- 2+ words, or single word + long hold: show selection popup
     local plugin = getPlugin()
-    -- Viewer text isn't the book, but the note belongs to the reading session's open
-    -- book — the only identity available here (Q3 decision; toast names the target)
-    local doc_path = reader_ui.document and reader_ui.document.file
+    -- Whose the viewer is: the window it was opened from, where that names
+    -- its owner (a chat, an X-Ray or a saved result of another book, a
+    -- general chat: B829), else the open book (Q3 decision; toast names the target)
+    local open_path = reader_ui.document and reader_ui.document.file
+    local doc_path = ChatGPTViewer.ownerUnder(self) or open_path
     local append_to_notebook
     if doc_path then
       append_to_notebook = function(sel_text)
         ChatGPTViewer.appendSnippetToNotebook(doc_path, sel_text, {
-          book_title = reader_ui.doc_props and reader_ui.doc_props.display_title,
+          book_title = notebookTitle(doc_path, reader_ui),
         })
       end
     end
@@ -24764,6 +25887,10 @@ function AskGPT:patchTextSelectionHandlers()
       document_path = doc_path,
       append_to_notebook = append_to_notebook,
       clear_highlight = function() clearViewerHighlight(self) end,
+      selection_boxes = ChatGPTViewer.selectionBoxes(viewerTextWidget(self)),
+      text_widget = viewerTextWidget(self),
+      -- what this window is, for a chat about the selection (B824)
+      window = viewerWindow(self),
     })
   end
 
@@ -24780,22 +25907,44 @@ function AskGPT:patchTextSelectionHandlers()
       local orig_args = self.ges_events.HoldReleaseText.args
       local dql_self = self
       self.ges_events.HoldReleaseText.args = function(text, hold_duration)
-        local word_count = 0
-        if text then
-          for _w in text:gmatch("%S+") do
-            word_count = word_count + 1
-            if word_count > 1 then break end
-          end
+        -- the switch off: KOReader's own answer to a selection here (a
+        -- lookup, which the one-step save still takes when that is on)
+        if not switchOn() then return orig_args(text, hold_duration) end
+        -- the one word rule (one word, or up to the reader's number)
+        local plugin_now = getPlugin()
+        local features_now = plugin_now and plugin_now.settings and plugin_now.settings:readSetting("features") or nil
+        -- the reader's switch: a selected part of a definition is saved at
+        -- once as the word's note, whatever its length (B790)
+        -- (a window opened from another dictionary window keeps on that one's passage, B800)
+        require("koassistant.ui.dict_buttons").takeKeepSelection(dql_self, nil, DictQuickLookup.window_list)
+        if features_now and features_now.dict_selection_saves_note == true
+            and type(text) == "string" and text:find("%S")
+            and require("koassistant.ui.dict_buttons").canKeepDefinition(dql_self) then
+          plugin_now:keepDictionaryDefinition(dql_self, text)
+          return
         end
+        local as_word = ChatGPTViewer.countsAsWord(text, features_now)
 
-        -- Single word + short hold: original dictionary/Wikipedia behavior.
+        -- A word + short hold: original dictionary/Wikipedia behavior.
         -- The word came from inside a dictionary popup, not the book — mark it so that
         -- if the resulting lookup's KOAssistant action runs, it won't pull the open
         -- book's surrounding context/identity into the request (B3).
-        if word_count == 1 and not ChatGPTViewer.isLongHold(hold_duration) then
+        if as_word and not ChatGPTViewer.isLongHold(hold_duration) then
           local reader_ui = ReaderUI.instance
           if reader_ui and reader_ui.dictionary then
             reader_ui.dictionary._koassistant_non_reader_lookup = true
+            -- The dictionary bypass's answer is shown beside the word where
+            -- it stands in this window (B819). A lookup that stays KOReader's
+            -- own takes nothing over, and the word's mark stays KOReader's
+            -- (it comes off when the window of that lookup closes).
+            ChatGPTViewer.lookupFromWindow(reader_ui.dictionary,
+              ChatGPTViewer.windowSelection(ChatGPTViewer.selectionBoxes(dictTextWidget(dql_self)),
+                function() clearDictHighlight(dql_self) end),
+              function() orig_args(text, hold_duration) end,
+              -- (the word's sentence in this entry, for a run that takes the lookup over: B857)
+              ChatGPTViewer.windowAt(require("koassistant.ui.dict_buttons").windowOf(dql_self,
+                require("koassistant.ui.window_chat").htmlText), dictTextWidget(dql_self), text))
+            return
           end
           orig_args(text, hold_duration)
           return
@@ -24804,16 +25953,27 @@ function AskGPT:patchTextSelectionHandlers()
         -- Multi-word, or single word + long hold: show our popup
         local reader_ui = ReaderUI.instance
         local plugin = getPlugin()
-        -- Same open-book targeting as the TextViewer patch (Q3 decision)
-        local doc_path = reader_ui and reader_ui.document and reader_ui.document.file
+        -- The book of the window the looked-up word was selected in, where
+        -- the lookup carried one (a chat, an X-Ray or a quiz of another book:
+        -- B829), else the open book, as the TextViewer patch (Q3 decision)
+        -- (a window opened from one of those in turn, a Wikipedia article
+        -- among them, carries no mark: the nearest window under it says)
+        local open_path = reader_ui and reader_ui.document and reader_ui.document.file
+        local doc_path = dql_self._koassistant_lookup_book
+          or ChatGPTViewer.ownerUnder(dql_self) or open_path
         local append_to_notebook
         if doc_path then
           append_to_notebook = function(sel_text)
             ChatGPTViewer.appendSnippetToNotebook(doc_path, sel_text, {
-              book_title = reader_ui.doc_props
-                and (reader_ui.doc_props.display_title or reader_ui.doc_props.title),
+              book_title = notebookTitle(doc_path, reader_ui),
             })
           end
+        end
+        -- the selected part as the looked-up word's note (B790), where the
+        -- lookup was made in the book
+        local save_selection
+        if plugin and require("koassistant.ui.dict_buttons").canKeepDefinition(dql_self) then
+          save_selection = function(sel_text) plugin:keepDictionaryDefinition(dql_self, sel_text) end
         end
         ChatGPTViewer.buildTextSelectionPopup(text, {
           ui = reader_ui,
@@ -24821,16 +25981,126 @@ function AskGPT:patchTextSelectionHandlers()
           configuration = plugin and plugin.configuration,
           document_path = doc_path,
           append_to_notebook = append_to_notebook,
-          clear_highlight = function()
-            if dql_self.text_widget then
-              local inner = dql_self.text_widget.htmlbox_widget or dql_self.text_widget.text_widget
-              if inner and inner.clearHighlight and inner:clearHighlight() then
-                inner:redrawHighlight()
-              end
-            end
-          end,
+          save_selection = save_selection,
+          clear_highlight = function() clearDictHighlight(dql_self) end,
+          selection_boxes = ChatGPTViewer.selectionBoxes(dictTextWidget(dql_self)),
+          text_widget = dictTextWidget(dql_self),
+          -- what this window is, for a chat about the selection (B824): the
+          -- entry on screen, of a lookup source (named: its name says what
+          -- the entry is, a dictionary, a commentary, a plugin's own source)
+          -- or of Wikipedia
+          -- (an HTML entry as the text a reader sees: a line per block)
+          window = require("koassistant.ui.dict_buttons").windowOf(dql_self,
+            require("koassistant.ui.window_chat").htmlText),
         })
       end
+    end
+  end
+
+  -- The corrected selection of lines that mix directions (B821, B828) for the
+  -- HTML text of a KOReader window, under the reader's switch: text is
+  -- selected there as it is in the plugin's own windows (whose widgets get it
+  -- where they are built). Never the plain-text widget, which is right.
+  local function fixSelection(scroll_widget)
+    local inner = scroll_widget and scroll_widget.htmlbox_widget
+    if inner and switchOn() then
+      require("koassistant.ui.html_selection").install(inner)
+    end
+  end
+  -- KOReader's dictionary window builds its HTML text at its start and again
+  -- when a result of the other kind is shown
+  local orig_dql_scroll = DictQuickLookup._instantiateScrollWidget
+  if type(orig_dql_scroll) == "function" then
+    function DictQuickLookup:_instantiateScrollWidget(...)
+      local result = orig_dql_scroll(self, ...)
+      fixSelection(self.is_html and self.shw_widget or nil)
+      return result
+    end
+  end
+
+  -- KOReader's footnote popup (a book's footnotes, and any plugin's popup
+  -- built on it): the rule of its two other windows with selectable text
+  -- (B825). KOReader's own answer to a selection there is a lookup of
+  -- whatever was selected, made inside the popup's start for each popup, so
+  -- the start is the one place to take it over.
+  local FootnoteWidget = require("ui/widget/footnotewidget")
+  local orig_fn_init = FootnoteWidget.init
+  function FootnoteWidget:init(...)
+    orig_fn_init(self, ...)
+    local release = self.ges_events and self.ges_events.HoldReleaseText
+    if not (release and type(release.args) == "function") then return end
+    fixSelection(self.htmlwidget)
+    local orig_args = release.args
+    local popup = self
+    local function textWidget()
+      return popup.htmlwidget and popup.htmlwidget.htmlbox_widget or nil
+    end
+    local function clear()
+      local inner = textWidget()
+      if inner and inner.clearHighlight and inner:clearHighlight() then
+        inner:redrawHighlight()
+      end
+    end
+    -- What this popup is, for a chat or a run about text selected in it
+    -- (B824): what the one who filled the panel says it shows (the X-Ray
+    -- card: an X-Ray entry), else a footnote, whose text is the book's own,
+    -- the text around what you tap
+    local function footnoteWindow()
+      if type(popup._koassistant_window) == "table" then return popup._koassistant_window end
+      return {
+        kind = "footnote",
+        kinds = { "nearby_text" },
+        -- (as a reader sees it: a line per paragraph, none of the soft
+        -- hyphens KOReader has the page engine put into a footnote's words)
+        text = function()
+          return type(popup.html) == "string" and require("koassistant.ui.window_chat").htmlText(popup.html) or nil
+        end,
+      }
+    end
+    release.args = function(text, hold_duration)
+      -- the switch off, or no reader to look a word up in: KOReader's own
+      local reader_ui = ReaderUI.instance
+      if not switchOn() or not (reader_ui and reader_ui.dictionary) then
+        return orig_args(text, hold_duration)
+      end
+      local plugin = getPlugin()
+      local features_now = plugin and plugin.settings and plugin.settings:readSetting("features") or nil
+      if ChatGPTViewer.countsAsWord(text, features_now) and not ChatGPTViewer.isLongHold(hold_duration) then
+        -- A word, a short hold: the popup's own lookup, as before (its close
+        -- callback takes the mark off). The word is selected in the popup,
+        -- not on the page, so an action that takes the lookup over gets no
+        -- sentence of the book, and its answer stands beside the word (B819).
+        reader_ui.dictionary._koassistant_non_reader_lookup = true
+        ChatGPTViewer.lookupFromWindow(reader_ui.dictionary,
+          ChatGPTViewer.windowSelection(ChatGPTViewer.selectionBoxes(textWidget()), clear),
+          function() orig_args(text, hold_duration) end,
+          -- (and gets the word's sentence from the footnote's text, B857)
+          ChatGPTViewer.windowAt(footnoteWindow(), textWidget(), text))
+        return
+      end
+      -- more than a word, or a long hold: the menu (the popup's owner: the
+      -- window it was opened from where that names one, else the open book)
+      local open_path = reader_ui.document and reader_ui.document.file
+      local doc_path = ChatGPTViewer.ownerUnder(popup) or open_path
+      local append_to_notebook
+      if doc_path then
+        append_to_notebook = function(sel_text)
+          ChatGPTViewer.appendSnippetToNotebook(doc_path, sel_text, {
+            book_title = notebookTitle(doc_path, reader_ui),
+          })
+        end
+      end
+      ChatGPTViewer.buildTextSelectionPopup(text, {
+        ui = reader_ui,
+        plugin = plugin,
+        configuration = plugin and plugin.configuration,
+        document_path = doc_path,
+        append_to_notebook = append_to_notebook,
+        clear_highlight = clear,
+        selection_boxes = ChatGPTViewer.selectionBoxes(textWidget()),
+        text_widget = textWidget(),
+        window = footnoteWindow(),
+      })
     end
   end
 
@@ -24839,6 +26109,7 @@ function AskGPT:patchTextSelectionHandlers()
   local orig_tv_init = TextViewer.init
   function TextViewer:init(re_init)
     orig_tv_init(self, re_init)
+    if not switchOn() then return end
 
     -- Enable highlight on text selection
     -- (scroll_widget = post-2026-07 KOReader field name, scroll_text_w = older)
@@ -24846,6 +26117,7 @@ function AskGPT:patchTextSelectionHandlers()
     if sw and sw.text_widget then
       sw.text_widget.highlight_text_selection = true
     end
+    fixSelection(sw)
 
     -- Fix live highlight during drag: TextViewer uses ges="hold" for HoldPanText
     -- (fires once) instead of ges="hold_pan" (fires continuously during drag)

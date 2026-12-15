@@ -195,7 +195,7 @@ TestRunner:test("every attachment message passes the send-time check", function(
 end)
 
 TestRunner:test("the resumed reply judges the notebook for the provider its overrides chose", function()
-    local body = history_src:match("onAskQuestion = function%(self_viewer, question%)(.-)\n%s*save_callback = ")
+    local body = history_src:match("onAskQuestion = function%(self_viewer, question, access_ok%)(.-)\n%s*save_callback = ")
     TestRunner:assertTrue(body, "the resumed chat's reply callback")
     local p_over = body:find("applyQuickReplyOverrides(config", 1, true)
     local call = body:match("local attach_msg = A%.buildMessage%((A%.forProvider%(A%.getList%(%),.-, ui%))%)")
@@ -327,6 +327,184 @@ TestRunner:test("Chat about this hands the block to the chat, and the page build
     TestRunner:assertEqual(stale.config.features._xray_chat_highlights, nil, "a fresh chat never names a stale block")
 end)
 
+-- B839: opening the chat sends nothing and asks nothing (the maintainer of
+-- the same question at Continue Chat, 2026-12-03: "we are being forced to
+-- agree to something ... just to open a chat"). What the entry was built from
+-- is asked for where the entry is sent: the input window's Send and the
+-- dispatch of an action run from it.
+TestRunner:test("Chat about this opens the chat and asks nothing, whatever the book's text is set to", function()
+    shown = {}
+    local captured
+    Dialogs.showChatGPTDialog = function(_ui, text, config) captured = { text = text, config = config } end
+    XrayBrowser.chatAboutItem({
+        metadata = { configuration = { provider = "openai", features = {} }, title = "B",
+            used_book_text = true, used_highlights = true },
+    }, FULL, { name = "Anna", category = "people", highlights = { block = BLOCK } })
+    Dialogs.showChatGPTDialog = saved.showChatGPTDialog
+    TestRunner:assertTrue(captured ~= nil, "the input window opens at once, the book's text on Ask")
+    TestRunner:assertEqual(#shown, 0, "no question")
+    TestRunner:assertEqual(captured.config.features._data_once, nil, "and no allowance given before anything is sent")
+    TestRunner:assertEqual(table.concat(captured.config.features._xray_chat_kinds, ","), "book_text,highlights",
+        "what the X-Ray was built from rides the chat, for the question at its Send")
+    local a = assert(browser_src:find("function XrayBrowser:chatAboutItem(", 1, true))
+    local body = browser_src:sub(a, browser_src:find("\nfunction XrayBrowser", a + 10, true))
+    TestRunner:assertTrue(body:find("withAccess", 1, true) == nil, "nothing in the opener asks")
+end)
+
+TestRunner:test("what a chat about an X-Ray entry sends: the entry required, its highlights block optional", function()
+    local DA = require("koassistant.ui.data_access")
+    local function list(kinds)
+        local out = {}
+        for _i, k in ipairs(kinds or {}) do out[#out + 1] = k.kind .. (k.required and "!" or "?") end
+        return table.concat(out, " ")
+    end
+    local kinds, amounts = DA.xrayChatKinds({ _xray_context_prefix = "(Note: ...)", _xray_chat_kinds = { "book_text" },
+        _xray_chat_highlights = { block = BLOCK } })
+    TestRunner:assertEqual(list(kinds), "book_text! highlights?")
+    TestRunner:assertEqual(amounts.book_text, "this X-Ray entry, built from the book's text")
+    TestRunner:assertEqual(amounts.highlights, "your highlights that mention this entry")
+    -- an X-Ray built with the highlights: required once, never a second optional line
+    kinds = DA.xrayChatKinds({ _xray_context_prefix = "x", _xray_chat_kinds = { "book_text", "highlights" },
+        _xray_chat_highlights = { block = BLOCK } })
+    TestRunner:assertEqual(list(kinds), "book_text! highlights!")
+    -- no highlights on the entry's page
+    kinds = DA.xrayChatKinds({ _xray_context_prefix = "x", _xray_chat_kinds = { "book_text" } })
+    TestRunner:assertEqual(list(kinds), "book_text!")
+    -- not an X-Ray chat; a chat about text selected in a window with none of the
+    -- window's text to send (with text: the window's own kinds, optional,
+    -- test_window_chat.lua); nothing recorded
+    TestRunner:assertEqual(DA.xrayChatKinds({ _xray_chat_kinds = { "book_text" } }), nil)
+    TestRunner:assertEqual(DA.xrayChatKinds({ _xray_context_prefix = "x", _window_chat = { kind = "xray" },
+        _xray_chat_kinds = { "book_text" } }), nil)
+    TestRunner:assertEqual(DA.xrayChatKinds({ _xray_context_prefix = "x" }), nil)
+    TestRunner:assertEqual(DA.xrayChatKinds(nil), nil)
+    -- the Send's own question reads it, with what the dialog holds
+    local s = assert(dialogs_src:find('local xr_kinds, xr_amounts = require("koassistant.ui.data_access").xrayChatKinds(', 1, true))
+    local asker = assert(dialogs_src:find("if not configuration.features._data_send_asked then", 1, true))
+    local ask = assert(dialogs_src:find("DA.withAccess(plugin, nil, da_opts, function()", asker, true))
+    TestRunner:assertTrue(asker < s and s < ask, "inside the Send's one question, before it is asked")
+end)
+
+TestRunner:test("an action run from the X-Ray chat asks for the entry at its dispatch, for the entry's book", function()
+    local DA = require("koassistant.ui.data_access")
+    local action = { id = "explain_entry", text = "Explain", prompt = "Explain this: {highlighted_text}" }
+    local function lastText(list)
+        local w = list[#list]
+        return tostring(w and (w.title or w.text) or "")
+    end
+    local function dispatch(features)
+        shown = {}
+        local ran = 0
+        features.book_metadata = { file = "/books/b.epub", title = "B" }
+        local asked = DA.askForDispatch(nil, action, features, nil, { provider = "openai", features = features },
+            function() ran = ran + 1 end)
+        return asked, ran, shown
+    end
+    local function entry(over)
+        local f = { _xray_context_prefix = "(Note: ...)", _xray_chat_kinds = { "book_text" },
+            _xray_entry_book = "/books/b.epub" }
+        for k, v in pairs(over or {}) do f[k] = v end
+        return f
+    end
+    -- the book's text on Ask: the question, naming the entry
+    local asked, ran, dialogs = dispatch(entry())
+    TestRunner:assertEqual(asked, true, "asked before the run")
+    TestRunner:assertEqual(ran, 0)
+    TestRunner:assertTrue(lastText(dialogs):find("this X-Ray entry, built from the book's text", 1, true) ~= nil, lastText(dialogs))
+    -- allowed for all books, or allowed once in this chat: no question
+    asked = dispatch(entry({ enable_book_text_extraction = true }))
+    TestRunner:assertEqual(asked, false)
+    asked = dispatch(entry({ _data_once = { book = "/books/b.epub", kinds = { book_text = true } } }))
+    TestRunner:assertEqual(asked, false, "the Send's Allow once covers the chat's actions")
+    -- Never: refused, with the door
+    asked, ran, dialogs = dispatch(entry({ enable_book_text_extraction = "never" }))
+    TestRunner:assertEqual(asked, true)
+    TestRunner:assertEqual(ran, 0)
+    TestRunner:assertTrue(lastText(dialogs):find("Never", 1, true) ~= nil, lastText(dialogs))
+    -- the same action outside an X-Ray chat, and on text selected in a window: nothing of the entry's to ask
+    asked = dispatch({})
+    TestRunner:assertEqual(asked, false)
+    asked = dispatch(entry({ _window_chat = { kind = "xray" } }))
+    TestRunner:assertEqual(asked, false, "a window's selection: the window's text is optional, its chip asks")
+end)
+
+-- Found in the real app with B846 (a quick action on another book's X-Ray
+-- page asked, and after Allow once asked again): the dispatch's question went
+-- by the OPEN book for every highlight-shaped request, also for one that names
+-- its own book (words selected in a window of another book: B829). Its
+-- allowance was then the open book's, which the run for the other book never
+-- found.
+TestRunner:test("an action on words selected in ANOTHER book's window is asked about for that book, and its Allow once holds", function()
+    local DA = require("koassistant.ui.data_access")
+    local WindowChat = require("koassistant.ui.window_chat")
+    local action = { id = "explain_words", text = "Quick Explain", prompt = "Explain this: {highlighted_text}" }
+    local ui = { document = { file = "/books/open.epub" } }
+    local function features(over)
+        local f = { _xray_entry_book = "/books/b.epub", _xray_context_prefix = "(Note: ...)" }
+        f._window_chat = WindowChat.describe({ kind = "xray",
+            text = "A stone house on the east road. Travellers pay their toll there before the harbour.",
+            kinds = { "book_text" } }, "stone house", "auto")
+        for k, v in pairs(over or {}) do f[k] = v end
+        return f
+    end
+    local runs = 0
+    local function dispatch(f)
+        shown = {}
+        local asked = DA.askForDispatch(nil, action, f, ui, { provider = "openai", features = f },
+            function() runs = runs + 1 end)
+        return asked, shown
+    end
+    local function tap(dialog, label)
+        for _i, row in ipairs(dialog.buttons or {}) do
+            for _j, b in ipairs(row) do
+                if b.text == label then
+                    b.callback()
+                    return true
+                end
+            end
+        end
+        return false
+    end
+    -- the other book's text on Ask: asked, with the open book's reader on screen
+    local f = features()
+    local asked, dialogs = dispatch(f)
+    TestRunner:assertEqual(asked, true)
+    TestRunner:assertEqual(runs, 0)
+    local question = dialogs[#dialogs]
+    TestRunner:assertTrue(tostring(question.title):find("this X-Ray entry, built from the book's text", 1, true) ~= nil,
+        tostring(question.title))
+    -- Allow once: the run starts, and the allowance is the WINDOW's book's
+    TestRunner:assertTrue(tap(question, "Allow once"), "the question offers Allow once")
+    TestRunner:assertEqual(runs, 1, "the run goes on")
+    TestRunner:assertEqual(f._data_once and f._data_once.book, "/books/b.epub", "granted for the book the words belong to")
+    -- the dispatch's re-entry finds it: no second question
+    asked = dispatch(f)
+    TestRunner:assertEqual(asked, false, "not asked twice")
+    -- an allowance for the open book is none for the window's book
+    asked = dispatch(features({ _data_once = { book = "/books/open.epub", kinds = { book_text = true } } }))
+    TestRunner:assertEqual(asked, true)
+    -- allowed for the window's book in its own settings would be read from that book: here, for all books
+    asked = dispatch(features({ enable_book_text_extraction = true }))
+    TestRunner:assertEqual(asked, false)
+    -- a general chat's window (no book): judged with no book, an allowance without a book holds
+    local g = features({ _xray_entry_book = false })
+    g._window_chat.kind = "chat"
+    asked, dialogs = dispatch(g)
+    TestRunner:assertEqual(asked, true)
+    TestRunner:assertTrue(tap(dialogs[#dialogs], "Allow once"))
+    TestRunner:assertEqual(g._data_once and g._data_once.book, nil, "no book to grant it for")
+    asked = dispatch(g)
+    TestRunner:assertEqual(asked, false)
+    -- a plain highlight request (the key unset) still goes by the open book
+    local plain = { _data_once = { book = "/books/open.epub", kinds = { book_text = true } } }
+    asked = DA.askForDispatch(nil, { id = "x", text = "X", prompt = "Do {highlighted_text}\n{book_text_section}", use_book_text = true },
+        plain, ui, { provider = "openai", features = plain }, function() end)
+    TestRunner:assertEqual(asked, false, "the open book's allowance covers a highlight of the open book")
+    -- the funnel reads the one function that says whose a highlight-shaped request is
+    local src = source("koassistant/ui/data_access.lua")
+    TestRunner:assertTrue(src:find('path = require("koassistant.books.book_settings").highlightRunBook(cf, ui)', 1, true) ~= nil)
+end)
+
 TestRunner:test("the freeform Send judges the block for its own provider", function()
     local expr = dialogs_src:match(
         "if xray_context_prefix then\n%s*sel_text = (require%(\"koassistant.request.attachments\"%)%.xrayChatTextFor%(.-%))\n%s*end\n%s*table%.insert%(parts, '\"' %.%. sel_text")
@@ -380,6 +558,47 @@ TestRunner:test("a text-built artifact under a global Never is refused, nothing 
     local n, dialogs = artifactChat({ enable_book_text_extraction = "never" }, "openai", { stamps = { used_book_text = true } })
     TestRunner:assertEqual(n, 0)
     TestRunner:assertTrue(lastText(dialogs):find("Never", 1, true) ~= nil, "a refusal naming Never: " .. lastText(dialogs))
+end)
+
+-- B839: the question comes over the box the reader typed in, and nothing
+-- closes before it is answered: a Cancel keeps the typed words and the window
+TestRunner:test("a saved result's chat closes its box and window only once its question is answered", function()
+    local closed, cancelled = 0, 0
+    local function hooks() return { stamps = { used_book_text = true },
+        before_send = function() closed = closed + 1 end, on_cancel = function() cancelled = cancelled + 1 end } end
+    local schedule = UIManager.scheduleIn
+    UIManager.scheduleIn = function(_self, _t, fn) fn() end
+    -- on Ask: the question, the caller's windows still open, nothing sent
+    local n, dialogs = artifactChat({}, "openai", hooks())
+    TestRunner:assertEqual(n, 0)
+    TestRunner:assertEqual(closed, 0, "nothing closed while the question is up")
+    local cancel
+    for _i, row in ipairs(dialogs[#dialogs].buttons or {}) do
+        for _j, b in ipairs(row) do
+            if b.text == "Cancel" then cancel = b end
+        end
+    end
+    TestRunner:assertTrue(cancel ~= nil, "the question's Cancel")
+    cancel.callback()
+    TestRunner:assertEqual(cancelled, 1, "the caller hears the Cancel")
+    TestRunner:assertEqual(closed, 0, "and keeps its box and window")
+    TestRunner:assertEqual(sent, 0)
+    -- nothing to ask: closed once, then sent
+    n = artifactChat({ enable_book_text_extraction = true }, "openai", hooks())
+    TestRunner:assertEqual(closed, 1, "closed once, before the request")
+    TestRunner:assertEqual(n, 1, "and sent")
+    UIManager.scheduleIn = schedule
+    -- the callback hands each launch options of its own (a second try from the same window asks again)
+    local main = source("main.lua")
+    TestRunner:assertTrue(main:find("call_opts.notebook_asked, call_opts.stamps_asked = nil, nil", 1, true) ~= nil)
+    TestRunner:assertTrue(main:find("call_opts.before_send, call_opts.on_cancel = hooks.proceed, hooks.cancelled", 1, true) ~= nil)
+    -- and the result's window keeps its box open until then
+    local viewer = source("koassistant/ui/chatgptviewer.lua")
+    local a = assert(viewer:find("local function launch(run_variant)", 1, true))
+    local body = viewer:sub(a, viewer:find("chat_input = InputDialog:new{", a, true))
+    local call = assert(body:find("artifact_viewer.on_launch_chat(input_text, run_variant, {", 1, true))
+    local close = assert(body:find("proceed = function()\n              UIManager:close(chat_input)\n              artifact_viewer:onClose()", 1, true))
+    TestRunner:assertTrue(close > call, "the box and the window close from inside the launch, once it may send")
 end)
 
 TestRunner:test("an artifact built without text, or text allowed, sends without a question", function()

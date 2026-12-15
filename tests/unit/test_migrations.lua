@@ -176,6 +176,8 @@ TestRunner:test("chain reports changes and stamps every post-0.20.0 guard", func
         "_web_search_effort_migrated", "_dict_bypass_default_migrated",
         "_highlight_context_migrated", "_session_chips_registry_v1",
         "_privacy_ask_migrated", "_stream_autoscroll_off_migrated",
+        "_minimal_popup_always_migrated", "_highlight_context_sentence_migrated",
+        "_koa_mark_same_name_migrated",
     }) do
         TestRunner:assertEqual(f[stamp], true, stamp)
     end
@@ -291,7 +293,7 @@ TestRunner:test("highlight context NOT seeded from 'none' dictionary mode", func
     local f = v020Fixture()
     f.dictionary_context_mode = "none"
     Migrations.run(f)
-    TestRunner:assertEqual(f.highlight_context_mode, nil, "ambient context must stay opt-in")
+    TestRunner:assertEqual(f.highlight_context_mode, nil, "nothing is copied: the shipped value holds")
 end)
 
 TestRunner:test("stored 'dictionary' bypass pick cleared to follow the new default", function()
@@ -525,6 +527,220 @@ TestRunner:test("the default and both readers agree: off unless the reader turne
     -- a build whose answer is data is followed whatever the setting
     TestRunner:assertTrue(router:find("or config.features.plain_streaming == true", 1, true) ~= nil,
         "an answer that is data is followed")
+end)
+
+TestRunner:suite("The Minimal Popup's new default view, Always (B809)")
+
+TestRunner:test("a stored When it fits is cleared once; picked again afterwards, it stays", function()
+    local Constants = require("koassistant.core.constants")
+    local f = { minimal_popup_mode = "short", _privacy_ask_migrated = true }
+    TestRunner:assertTrue(Migrations.run(f), "a change")
+    TestRunner:assertEqual(f.minimal_popup_mode, nil, "the old default leaves the file: the reader follows the new one")
+    TestRunner:assertEqual(Constants.minimalPopupMode(f), "always", "which is Always")
+    TestRunner:assertEqual(f._minimal_popup_always_migrated, true, "stamped")
+    f.minimal_popup_mode = "short"   -- the reader picks When it fits in Settings
+    Migrations.run(f)
+    TestRunner:assertEqual(f.minimal_popup_mode, "short", "the reader's own pick is kept")
+end)
+
+TestRunner:test("the popup turned off stays off, and its tile turns it on as Always; Always and an unset view are left", function()
+    local Constants = require("koassistant.core.constants")
+    local f = { minimal_popup_mode = "off", _minimal_popup_prev_mode = "short", _privacy_ask_migrated = true }
+    Migrations.run(f)
+    TestRunner:assertEqual(f.minimal_popup_mode, "off", "off stays off")
+    TestRunner:assertEqual(f._minimal_popup_prev_mode, nil, "the view remembered for the tile's On goes with the old default")
+    f = { minimal_popup_mode = "always", _privacy_ask_migrated = true }
+    Migrations.run(f)
+    TestRunner:assertEqual(f.minimal_popup_mode, "always")
+    f = { _privacy_ask_migrated = true }
+    Migrations.run(f)
+    TestRunner:assertEqual(f.minimal_popup_mode, nil, "nothing written")
+    TestRunner:assertEqual(f._minimal_popup_always_migrated, true, "stamped all the same")
+    TestRunner:assertEqual(Constants.minimalPopupMode(f), "always")
+end)
+
+TestRunner:test("the view's default is written once: the schema, the one read, and nobody else", function()
+    local Constants = require("koassistant.core.constants")
+    local Schema = require("koassistant.ui.settings_schema")
+    TestRunner:assertEqual(Constants.DEFAULT_MINIMAL_POPUP_MODE, "always")
+    TestRunner:assertEqual(Schema.getDefaults()["features.minimal_popup_mode"], Constants.DEFAULT_MINIMAL_POPUP_MODE,
+        "the schema's default is the constant")
+    TestRunner:assertEqual(Constants.minimalPopupMode(nil), "always")
+    TestRunner:assertEqual(Constants.minimalPopupMode({ minimal_popup_mode = "off" }), "off")
+    TestRunner:assertEqual(Constants.minimalPopupMode({ minimal_popup_mode = "short" }), "short")
+    TestRunner:assertEqual(Constants.minimalPopupMode({ minimal_popup_mode = "something else" }), "always", "an unknown value is the default")
+    -- no file spells a default of its own beside a read of the key
+    local list = io.popen("git ls-files '*.lua'")
+    local files = {}
+    for line in list:lines() do files[#files + 1] = line end
+    list:close()
+    TestRunner:assertTrue(#files > 100, "the tracked files were listed")
+    local readers = 0
+    for _idx, path in ipairs(files) do
+        if not path:find("^tests/") and not path:find("^docs/") then
+            local fh = io.open(path, "r")
+            if fh then
+                local src = fh:read("*a")
+                fh:close()
+                TestRunner:assertTrue(not src:find('minimal_popup_mode or "', 1, true),
+                    path .. " reads the view with a default of its own: ask Constants.minimalPopupMode")
+                local _s, n = src:gsub("minimalPopupMode%(", "")
+                if path ~= "koassistant/core/constants.lua" then readers = readers + n end
+            end
+        end
+    end
+    TestRunner:assertTrue(readers >= 5, "the dispatch, the response window, the tile and the editors ask the one function (" .. readers .. ")")
+    -- the fresh-install seed carries the stamp, or a new install's configuration.lua value would be cleared
+    local fh = assert(io.open("main.lua", "r"))
+    local main = fh:read("*a")
+    fh:close()
+    TestRunner:assertTrue(main:find("_minimal_popup_always_migrated = true,", 1, true) ~= nil, "seeded on a fresh install")
+end)
+
+TestRunner:suite("Surrounding Context's new default, the sentence (B876)")
+
+TestRunner:test("a stored None is cleared once; picked again afterwards, it stays", function()
+    local BookSettings = require("koassistant.books.book_settings")
+    local f = { highlight_context_mode = "none", _privacy_ask_migrated = true }
+    TestRunner:assertTrue(Migrations.run(f), "a change")
+    TestRunner:assertEqual(f.highlight_context_mode, nil, "the old default leaves the file: the reader follows the new one")
+    TestRunner:assertEqual(BookSettings.resolveHighlightContext(nil, f), "sentence", "which is the sentence")
+    TestRunner:assertEqual(f._highlight_context_sentence_migrated, true, "stamped")
+    f.highlight_context_mode = "none"   -- the reader picks None in Settings
+    Migrations.run(f)
+    TestRunner:assertEqual(f.highlight_context_mode, "none", "the reader's own pick is kept")
+    TestRunner:assertEqual(BookSettings.resolveHighlightContext(nil, f), "none")
+end)
+
+TestRunner:test("a stored sentence, paragraph or characters is the reader's own; an unset one is left unset", function()
+    for _idx, mode in ipairs({ "sentence", "paragraph", "characters" }) do
+        local f = { highlight_context_mode = mode, _privacy_ask_migrated = true }
+        Migrations.run(f)
+        TestRunner:assertEqual(f.highlight_context_mode, mode, mode .. " stays")
+        TestRunner:assertEqual(f._highlight_context_sentence_migrated, true, "stamped all the same")
+    end
+    local f = { _privacy_ask_migrated = true }
+    Migrations.run(f)
+    TestRunner:assertEqual(f.highlight_context_mode, nil, "nothing written")
+    TestRunner:assertEqual(f._highlight_context_sentence_migrated, true)
+    -- an install from before the dictionary's and the highlight's context were two settings, with
+    -- the dictionary's on None: nothing was copied, and the stored None of neither is the highlight's
+    f = { dictionary_context_mode = "none", _privacy_ask_migrated = true }
+    Migrations.run(f)
+    TestRunner:assertEqual(f.highlight_context_mode, nil)
+    TestRunner:assertEqual(f.dictionary_context_mode, "none", "the dictionary's own setting is not touched")
+end)
+
+TestRunner:test("the shipped value is written once: the schema, the one resolver, and nobody else", function()
+    local Constants = require("koassistant.core.constants")
+    local Schema = require("koassistant.ui.settings_schema")
+    TestRunner:assertEqual(Constants.DEFAULT_HIGHLIGHT_CONTEXT_MODE, "sentence")
+    TestRunner:assertEqual(Schema.getDefaults()["features.highlight_context_mode"], Constants.DEFAULT_HIGHLIGHT_CONTEXT_MODE,
+        "the schema's default is the constant")
+    -- no file spells a default of its own beside a read of the key
+    local list = io.popen("git ls-files '*.lua'")
+    local files = {}
+    for line in list:lines() do files[#files + 1] = line end
+    list:close()
+    TestRunner:assertTrue(#files > 100, "the tracked files were listed")
+    local readers = 0
+    for _idx, path in ipairs(files) do
+        if not path:find("^tests/") and not path:find("^docs/") then
+            local fh = io.open(path, "r")
+            if fh then
+                local src = fh:read("*a")
+                fh:close()
+                TestRunner:assertTrue(not src:find('highlight_context_mode or "', 1, true),
+                    path .. " reads Surrounding Context with a default of its own: ask BookSettings.resolveHighlightContext or the constant")
+                local _s, n = src:gsub("DEFAULT_HIGHLIGHT_CONTEXT_MODE", "")
+                if path ~= "koassistant/core/constants.lua" then readers = readers + n end
+            end
+        end
+    end
+    TestRunner:assertTrue(readers >= 4, "the schema, the resolver and its two labels read the one constant (" .. readers .. ")")
+    -- the fresh-install seed carries the stamp, or a new install's configuration.lua value would be cleared
+    local fh = assert(io.open("main.lua", "r"))
+    local main = fh:read("*a")
+    fh:close()
+    TestRunner:assertTrue(main:find("_highlight_context_sentence_migrated = true,", 1, true) ~= nil, "seeded on a fresh install")
+    -- and the stamp is one of the registry's
+    fh = assert(io.open("koassistant/storage/storage_registry.lua", "r"))
+    local registry = fh:read("*a")
+    fh:close()
+    TestRunner:assertTrue(registry:find('"_highlight_context_sentence_migrated"', 1, true) ~= nil, "registered")
+end)
+
+TestRunner:test("which built-in actions take the sentence now, and which keep their own rule", function()
+    local Actions = require("koassistant.prompts.actions")
+    local Constants = require("koassistant.core.constants")
+    local shipped = Constants.DEFAULT_HIGHLIGHT_CONTEXT_MODE
+    local follows = {}
+    for id, action in pairs(Actions.highlight) do
+        if Actions.effectiveSurroundingContextMode(action, {}, shipped) == shipped
+                and Actions.effectiveSurroundingContextMode(action, {}, "none") == nil then
+            follows[#follows + 1] = id
+        end
+    end
+    table.sort(follows)
+    TestRunner:assertEqual(table.concat(follows, " "),
+        "connect connect_with_notes counterpoint current_context elaborate eli5 explain fact_check grammar quick_explain summarize",
+        "the actions that follow the setting (a new one: say so in the release notes and the wiki)")
+    -- a typed question about a selection follows it too
+    TestRunner:assertEqual(Actions.effectiveSurroundingContextMode(nil, {}, shipped), shipped)
+    -- not touched by the new default: Translate (its own switch), the dictionary family (its own setting)
+    TestRunner:assertEqual(Actions.effectiveSurroundingContextMode(Actions.getById("translate"), {}, shipped), nil)
+    for _idx, id in ipairs({ "quick_define", "dictionary", "dictionary_deep" }) do
+        TestRunner:assertEqual(Actions.effectiveSurroundingContextMode(Actions.getById(id), {}, shipped), nil, id)
+    end
+end)
+
+TestRunner:suite("The (KOA) mark's new default, only names KOReader has too (2026-12-09)")
+
+TestRunner:test("a stored every button is cleared once in each menu; picked again afterwards, it stays", function()
+    local Constants = require("koassistant.core.constants")
+    local f = { show_koa_suffix_in_highlight = true, show_koa_suffix_in_dictionary = true,
+        show_koa_suffix_in_file_browser = true, _privacy_ask_migrated = true }
+    TestRunner:assertTrue(Migrations.run(f), "a change")
+    for surface, key in pairs(Constants.KOA_SUFFIX_KEYS) do
+        TestRunner:assertEqual(f[key], nil, key .. ": the old default leaves the file")
+        TestRunner:assertEqual(Constants.koaMode(surface, f), "same_name", surface .. " follows the new one")
+    end
+    TestRunner:assertEqual(f._koa_mark_same_name_migrated, true, "stamped")
+    f.show_koa_suffix_in_highlight = true   -- the reader picks Every KOAssistant button in Settings
+    Migrations.run(f)
+    TestRunner:assertEqual(f.show_koa_suffix_in_highlight, true, "the reader's own pick is kept")
+    TestRunner:assertEqual(Constants.koaMode("highlight", f), "all")
+end)
+
+TestRunner:test("a stored Never and a stored middle choice are the reader's own; an unset one is left unset", function()
+    local Constants = require("koassistant.core.constants")
+    local f = { show_koa_suffix_in_highlight = false, show_koa_suffix_in_dictionary = Constants.KOA_SAME_NAME,
+        _privacy_ask_migrated = true }
+    Migrations.run(f)
+    TestRunner:assertEqual(f.show_koa_suffix_in_highlight, false, "Never stays")
+    TestRunner:assertEqual(Constants.koaMode("highlight", f), "none")
+    TestRunner:assertEqual(f.show_koa_suffix_in_dictionary, Constants.KOA_SAME_NAME, "the middle choice stays")
+    TestRunner:assertEqual(f.show_koa_suffix_in_file_browser, nil, "nothing written")
+    TestRunner:assertEqual(Constants.koaMode("file_browser", f), "same_name")
+    TestRunner:assertEqual(f._koa_mark_same_name_migrated, true, "stamped all the same")
+end)
+
+TestRunner:test("the shipped choice is written once; the fresh install and the registry carry the stamp", function()
+    local Constants = require("koassistant.core.constants")
+    local Schema = require("koassistant.ui.settings_schema")
+    TestRunner:assertEqual(Constants.KOA_MARK_DEFAULT, Constants.KOA_SAME_NAME)
+    for _surface, key in pairs(Constants.KOA_SUFFIX_KEYS) do
+        TestRunner:assertEqual(Schema.getDefaults()["features." .. key], Constants.KOA_MARK_DEFAULT,
+            key .. ": the schema's default is the constant")
+    end
+    local fh = assert(io.open("main.lua", "r"))
+    local main = fh:read("*a")
+    fh:close()
+    TestRunner:assertTrue(main:find("_koa_mark_same_name_migrated = true,", 1, true) ~= nil, "seeded on a fresh install")
+    fh = assert(io.open("koassistant/storage/storage_registry.lua", "r"))
+    local registry = fh:read("*a")
+    fh:close()
+    TestRunner:assertTrue(registry:find('"_koa_mark_same_name_migrated"', 1, true) ~= nil, "registered")
 end)
 
 return TestRunner:summary()

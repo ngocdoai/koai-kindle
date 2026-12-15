@@ -161,4 +161,138 @@ TestRunner:test("a single-topic Icons install asks KOReader's own restart questi
         "outside the chain, a single topic or no restart: askForRestart")
 end)
 
+-- The text-selection question (B795): one answer writes the switch and the stamp
+local function selectionPlugin(features)
+    local stored = { features = features or {} }
+    return {
+        settings = {
+            readSetting = function(_self, key) return stored[key] end,
+            saveSetting = function(_self, key, value) stored[key] = value end,
+            flush = function() end,
+        },
+        updateConfigFromSettings = function() end,
+    }, stored
+end
+
+TestRunner:test("the text-selection question: asked once, each answer writes the switch and the stamp", function()
+    local SetupWizard = require("koassistant.ui.setup_wizard")
+    local ui = Recorder.install()
+    local plugin, stored = selectionPlugin({})
+    local ctx, went_on = { results = {} }, 0
+    SetupWizard.stepSelection(plugin, ctx, function() went_on = went_on + 1 end)
+    local box = ui:top()
+    TestRunner:assertTrue(box ~= nil and box.title:find("TEXT SELECTION", 1, true) ~= nil, "the question is shown")
+    TestRunner:assertTrue(box.title:find("The menu is off there now.", 1, true) ~= nil, box.title)
+    TestRunner:assertTrue(box.title:find("\u{2014}", 1, true) == nil, "no em dash")
+    TestRunner:assertEqual(table.concat(ui:texts(), " | "), "Turn it on (recommended) | Leave it off | Decide later",
+        "the question names the answer most readers will want; the default itself stays off (B826)")
+    TestRunner:assertTrue(box.title:find("footnote popups", 1, true) ~= nil and box.title:find("right where you are", 1, true) ~= nil,
+        "and says what the menu gives")
+    ui:tap("Turn it on (recommended)")
+    TestRunner:assertEqual(stored.features.enhance_text_selection, true)
+    TestRunner:assertEqual(stored.features._selection_menu_decided, true)
+    TestRunner:assertEqual(went_on, 1, "the chain goes on, once")
+    TestRunner:assertEqual(#ctx.results, 1)
+    -- answered: the chain passes it by; forced (the update check, the topic menu) it shows the state
+    SetupWizard.stepSelection(plugin, { results = {} }, function() went_on = went_on + 1 end)
+    TestRunner:assertEqual(went_on, 2, "not asked again")
+    SetupWizard.stepSelection(plugin, { results = {}, force = true }, function() went_on = went_on + 1 end)
+    TestRunner:assertTrue(ui:top().title:find("The menu is on there now.", 1, true) ~= nil)
+    TestRunner:assertEqual(table.concat(ui:texts(), " | "), "Keep it on | Turn it off | Decide later")
+    ui:tap("Turn it off")
+    TestRunner:assertEqual(stored.features.enhance_text_selection, false)
+    TestRunner:assertEqual(went_on, 3)
+    ui:restore()
+
+    ui = Recorder.install()
+    local later, later_stored = selectionPlugin({})
+    local passed = 0
+    SetupWizard.stepSelection(later, { results = {} }, function() passed = passed + 1 end)
+    ui:tap("Decide later")
+    TestRunner:assertEqual(later_stored.features.enhance_text_selection, nil, "Decide later writes nothing")
+    TestRunner:assertEqual(later_stored.features._selection_menu_decided, nil, "and is asked again another time")
+    TestRunner:assertEqual(passed, 1)
+    ui:restore()
+end)
+
+-- The last screen (B826; the maintainer, 2026-12-02: "should we be offering to
+-- open a general chat after it? seems strange? maybe should offer to show
+-- quick settings panel instead?")
+TestRunner:test("the last screen offers Quick Settings, not a general chat", function()
+    local SetupWizard = require("koassistant.ui.setup_wizard")
+    for _i, face in ipairs({ { mark_complete = true }, { update = true } }) do
+        local ui = Recorder.install()
+        local plugin, stored = selectionPlugin({})
+        local opened, chats = 0, 0
+        plugin.onKOAssistantAISettings = function() opened = opened + 1 end
+        plugin.onKOAssistantGeneralChat = function() chats = chats + 1 end
+        local ctx = { results = { "Provider: one" }, mark_complete = face.mark_complete, update = face.update }
+        SetupWizard.stepFinish(plugin, ctx)
+        local box = ui:top()
+        TestRunner:assertTrue(box ~= nil and box.title:find(face.update and "UPDATE CHECK COMPLETE" or "SETUP COMPLETE", 1, true) ~= nil,
+            "the last screen is shown")
+        TestRunner:assertEqual(table.concat(ui:texts(), " | "), "Open Quick Settings | Done")
+        TestRunner:assertTrue(type(stored.features._wizard_version) == "string", "the version's stamp is written")
+        ui:tap("Open Quick Settings")
+        TestRunner:assertEqual(opened, 1, "the panel opens")
+        TestRunner:assertEqual(chats, 0, "and no chat")
+        TestRunner:assertTrue(ui:top() ~= box, "the last screen is closed")
+        ui:restore()
+    end
+    -- a single topic run from the menu has no last screen
+    local ui = Recorder.install()
+    local plugin = selectionPlugin({})
+    local went_on = 0
+    SetupWizard.stepFinish(plugin, { results = {}, single = true }, function() went_on = went_on + 1 end)
+    TestRunner:assertEqual(went_on, 1)
+    TestRunner:assertEqual(ui:top(), nil)
+    ui:restore()
+end)
+
+TestRunner:test("the text-selection step: its probe, its place in the chain, the topic menu and this release's update check", function()
+    local SetupWizard = require("koassistant.ui.setup_wizard")
+    local decided, detail = SetupWizard.probeSelectionF({})
+    TestRunner:assertFalse(decided, "never asked")
+    TestRunner:assertEqual(detail, "in KOAssistant's windows only")
+    TestRunner:assertFalse((SetupWizard.probeSelectionF({ enhance_text_selection = false })),
+        "a stored off is the schema's default after a reset, not an answer")
+    TestRunner:assertTrue((SetupWizard.probeSelectionF({ enhance_text_selection = false, _selection_menu_decided = true })))
+    local on, on_detail = SetupWizard.probeSelectionF({ enhance_text_selection = true })
+    TestRunner:assertTrue(on, "turned on by hand in the settings: nothing left to ask")
+    TestRunner:assertEqual(on_detail, "also in KOReader's windows")
+    local src = read("koassistant/ui/setup_wizard.lua")
+    TestRunner:assertEqual(select(2, src:gsub('key = "selection"', "")), 2, "CHAIN and the topic menu list the step")
+    TestRunner:assertTrue(src:find("selection = true", 1, true) ~= nil, "PROBED lists it")
+    TestRunner:assertTrue(src:find('"marks", "selection", "gestures"', 1, true) ~= nil, "the probe inspector lists it")
+    TestRunner:assertTrue(src:find('elseif name == "selection" then', 1, true) ~= nil, "probeRaw answers it")
+    TestRunner:assertEqual(table.concat(SetupWizard.UPDATE_STEPS["0.26.0"] or {}, ","), "selection")
+    TestRunner:assertTrue(src:find("selection = _(", 1, true) ~= nil, "the update note has its line")
+    TestRunner:assertEqual(SetupWizard.faceFor(true, true, "0.25.0", "0.26.0-dev", SetupWizard.UPDATE_STEPS), "update")
+    TestRunner:assertEqual(SetupWizard.faceFor(true, true, "0.26.0", "0.26.0-dev", SetupWizard.UPDATE_STEPS), "none", "once")
+    -- the registry knows the stamp
+    local registry = read("koassistant/storage/storage_registry.lua")
+    TestRunner:assertTrue(registry:find('"_selection_menu_decided"', 1, true) ~= nil)
+end)
+
+TestRunner:test("the selection menu's switch is read at each selection: no restart, and KOReader's own when off", function()
+    local src = read("main.lua")
+    local s = assert(src:find("\nfunction AskGPT:patchTextSelectionHandlers()", 1, true))
+    local e = assert(src:find("\nend\n", s, true))
+    local body = src:sub(s, e)
+    TestRunner:assertEqual(body:find("if features.enhance_text_selection ~= true then return end", 1, true), nil,
+        "the patch is installed whatever the switch says")
+    TestRunner:assertEqual(select(2, body:gsub("switchOn%(%)", "")), 6,
+        "its helper, a read in each of the four patched functions (the footnote popup's since B825), and the selection fix's")
+    TestRunner:assertTrue(body:find("if not switchOn() or not (reader_ui and reader_ui.dictionary) then\n        return orig_args(text, hold_duration)", 1, true) ~= nil,
+        "KOReader's footnote popup: its own answer to a selection when off")
+    TestRunner:assertTrue(body:find("if not switchOn() then return orig_args(text, hold_duration) end", 1, true) ~= nil,
+        "KOReader's dictionary window: its own answer to a selection when off")
+    TestRunner:assertTrue(body:find("return orig_tv_handleTextSelection(self, text, hold_duration, start_idx, end_idx, to_source_index_func)", 1, true) ~= nil,
+        "KOReader's text viewer: its own when off")
+    local Schema = read("koassistant/ui/settings_schema.lua")
+    local a = assert(Schema:find('id = "enhance_text_selection"', 1, true))
+    local row = Schema:sub(a, a + 1400)
+    TestRunner:assertEqual(row:find("restart", 1, true), nil, "the Settings row no longer asks for a restart")
+end)
+
 return TestRunner:summary()
